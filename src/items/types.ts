@@ -1,12 +1,10 @@
-// Items in the game. Each ItemType is a string id; ITEMS maps id → metadata.
-// New items: add ONE entry to the ITEMS object below. ItemType is derived from
-// its keys automatically — there is no separate list to keep in sync.
+import type { SafeZoneId } from '../world/safeZones'
 
 export interface ItemDef {
   name: string
   desc?: string           // short flavor/info line shown in the E-inventory tooltip
   region?: string         // optional subheading shown under the name (e.g. 'Salt Flats')
-  regionId?: 'las_salinas' | 'fort_worth'  // safe-zone the item is bound to for placement
+  regionId?: SafeZoneId
   sprite: string        // sprite key (registered in sprites/data.ts or loaded as PNG)
   maxStack: number
   // Render scale. Generated 8×8 pixel sprites use 2. Larger real-art PNGs use
@@ -50,6 +48,8 @@ export interface ItemDef {
   // Chopping power for axes. Shown in the inspect tooltip. Higher = fewer swings
   // to fell a tree.
   chopping?: number
+  chopCleaveRadius?: number
+  mineCleaveRadius?: number
   digging?: number
   digSprite?: string
   // Trait label shown to the right of the item name in the inspect tooltip, in a
@@ -97,6 +97,8 @@ const ITEMS_RAW = {
   canvas:     { name: 'Canvas',     sprite: 'item_canvas',     maxStack: 64, scale: 2, sellPrice: 40, desc: 'Woven from twine.' },
   quirt: {
     name: 'Quirt', sprite: 'item_quirt', maxStack: 1, scale: 2, sellPrice: 25, desc: `A horseman's whip for controlling speed.`, activeTool: true, cursorContexts: ['overworld'] },
+  bell: {
+    name: 'Bell', sprite: 'item_bell', maxStack: 1, scale: 2, desc: 'Creates lead animal.', activeTool: true, cursorContexts: ['overworld'] },
   saddle: {
     name: 'Saddle', sprite: 'item_saddle', maxStack: 1, scale: 36 / 14, sellPrice: 400, desc: 'Support for riding a horse.' },
   sugar_cane: { name: 'Sugar Cane', sprite: 'item_sugar_cane', maxStack: 64, scale: 2, sellPrice: 2 },
@@ -114,7 +116,7 @@ const ITEMS_RAW = {
   plank:              { name: 'Plank',               sprite: 'item_plank',              maxStack: 64, scale: 2, sellPrice: 4, activeTool: true, cursorContexts: ['overworld'] },
   flagstone:          { name: 'Flagstone',           sprite: 'item_flagstone',          maxStack: 64, scale: 2, sellPrice: 4, activeTool: true, cursorContexts: ['overworld'] },
   sandstone:          { name: 'Sandstone',           sprite: 'item_sandstone',          maxStack: 64, scale: 2, sellPrice: 4, activeTool: true, cursorContexts: ['overworld'] },
-  wood_wall:          { name: 'Wood Wall',           sprite: 'wood_wall',               maxStack: 64, scale: 2, sellPrice: 8, activeTool: true, cursorContexts: ['overworld'], desc: 'Wooden wall section.' },
+  wood_wall:          { name: 'Wood Wall',           sprite: 'item_wood_wall',          maxStack: 64, scale: 2, sellPrice: 8, activeTool: true, cursorContexts: ['overworld'], desc: 'Wooden wall section.' },
   stone:              { name: 'Stone',               sprite: 'item_stone',              maxStack: 64, scale: 2, sellPrice: 2 },
   clay:               { name: 'Clay',                sprite: 'item_clay',               maxStack: 64, scale: 2, sellPrice: 2, desc: 'Found near riverbanks.' },
   crate:              { name: 'Crate',               sprite: 'item_crate',              maxStack: 64, scale: 2, sellPrice: 30, activeTool: true, cursorContexts: ['overworld'] },
@@ -127,8 +129,8 @@ const ITEMS_RAW = {
   damascus_pick:      { name: 'Damascus Steel Pick', sprite: 'item_damascus_pick',      maxStack: 1,  scale: 3, sellPrice: 10000, activeTool: true, cursorContexts: ['overworld'], mining: 2, combat: 1, desc: 'Black steel pick that obliterates stone.' },
   greedy:             { name: 'Greedy',              sprite: 'item_greedy',             maxStack: 1,  scale: 3, sellPrice: 30000, activeTool: true, cursorContexts: ['overworld'], mining: 1, combat: 1, attribute: 'Lucky', desc: 'Takes more than its share from every rock.' },
   double_jack:        { name: 'Double Jack',         sprite: 'item_double_jack',        maxStack: 1,  scale: 3, sellPrice: 8000, activeTool: true, cursorContexts: ['overworld'], mining: 1, combat: 1, attribute: 'Lucky', desc: 'Strikes twice every so often.' },
-  toledo_pick:        { name: 'Toledo Pick',         sprite: 'item_toledo',             maxStack: 1,  scale: 3, sellPrice: 8000, activeTool: true, cursorContexts: ['overworld'], mining: 2, combat: 1, attribute: 'Odd', desc: 'Fine steel that mines several deposits at once.' },
-  paul_bunyan:        { name: 'Paul Bunyan',         sprite: 'item_paul_bunyan',        maxStack: 1,  scale: 3, sellPrice: 8000, activeTool: true, cursorContexts: ['overworld'], chopping: 2, combat: 1, attribute: 'Odd', desc: 'Chops nearby trees in one swing.' },
+  toledo_pick:        { name: 'Toledo Pick',         sprite: 'item_toledo',             maxStack: 1,  scale: 3, sellPrice: 8000, activeTool: true, cursorContexts: ['overworld'], mining: 2, mineCleaveRadius: 90, combat: 1, attribute: 'Odd', desc: 'Fine steel that mines several deposits at once.' },
+  paul_bunyan:        { name: 'Paul Bunyan',         sprite: 'item_paul_bunyan',        maxStack: 1,  scale: 3, sellPrice: 8000, activeTool: true, cursorContexts: ['overworld'], chopping: 2, chopCleaveRadius: 90, combat: 1, attribute: 'Odd', desc: 'Chops nearby trees in one swing.' },
   wild_bill:          { name: 'Wild Bill',           sprite: 'item_wild_bill',          maxStack: 1,  scale: 3, sellPrice: 8000, activeTool: true, cursorContexts: ['overworld'], chopping: 1, combat: 2, desc: 'An axe that has seen more men than trees.' },
   coal:               { name: 'Coal',                sprite: 'item_coal',               maxStack: 64, scale: 2 },
   coke:               { name: 'Coke',                sprite: 'item_coke',               maxStack: 64, scale: 2, noRarity: true },
@@ -146,10 +148,11 @@ const ITEMS_RAW = {
   wheel:              { name: 'Wheel',               sprite: 'item_wheel',              maxStack: 64, scale: 2, sellPrice: 12, desc: `Accoutrements to a cart.` },
   crafting_cart:      { name: 'Cart',                sprite: 'item_crafting_cart',      maxStack: 1,  scale: 2, sellPrice: 80 },
   fence_gate:         { name: 'Fence Gate',          sprite: 'item_fence_gate',         maxStack: 64, scale: 2, sellPrice: 20, activeTool: true, cursorContexts: ['overworld'], desc: 'To open and close a fence line.' },
-  derringer:          { name: 'Derringer',           sprite: 'item_derringer',          maxStack: 1,  scale: 2, sellPrice: 300, activeTool: true, cursorContexts: ['overworld'], desc: `A small gambler's pistol.`, gunSpread: 0.3, gunReloadMs: 1300, combat: 3 },
+  derringer:          { name: 'Derringer',           sprite: 'item_derringer',          maxStack: 1,  scale: 2, sellPrice: 300, activeTool: true, cursorContexts: ['overworld'], desc: `A small gambler's pistol.`, gunSpread: 0.3, gunReloadMs: 1300, gunAmmo: 2, gunFullReloadMs: 1500, combat: 3 },
   colt:               { name: 'Colt',                sprite: 'item_colt',               maxStack: 1,  scale: 2, sellPrice: 500, activeTool: true, cursorContexts: ['overworld'], desc: 'A reliable six-shooter.', gunSpread: 0, gunReloadMs: 600, gunAmmo: 5, gunFullReloadMs: 2000, combat: 5 },
   ammo:               { name: 'Ammo',                sprite: 'item_ammo',               maxStack: 100, scale: 2, sellPrice: 1, desc: 'Cartridges for pistols. Sold by the box.' },
   colt_ammo:          { name: '.36 Colt',            sprite: 'item_ammo',               maxStack: 100, scale: 2, sellPrice: 1, desc: '.36 caliber cartridges for the Colt.' },
+  derringer_ammo:     { name: '.41 Ball',            sprite: 'item_ball_ammo',          maxStack: 100, scale: 2, sellPrice: 1, desc: '.41 caliber balls for the Derringer.' },
   silver_key:         { name: 'Silver Key',          sprite: 'item_silver_key',         maxStack: 1,  scale: 2, sellPrice: 50, desc: 'Unlocks a silver lockbox.' },
   gold_key:           { name: 'Gold Key',            sprite: 'item_gold_key',           maxStack: 1,  scale: 2, sellPrice: 100, desc: 'Unlocks a gold lockbox.' },
   gem_agate:          { name: 'Gem',             sprite: 'item_gem_agate',          maxStack: 64, scale: 2, sellPrice: 0, desc: 'Unknown' },
@@ -170,6 +173,23 @@ export type ItemType = keyof typeof ITEMS_RAW
 // that drive ItemType; this is the same object, just typed for consumers.
 export const ITEMS: Record<ItemType, ItemDef> = ITEMS_RAW
 
+export const GUN_AMMO_ITEM: Partial<Record<ItemType, ItemType>> = {
+  colt: 'colt_ammo',
+  derringer: 'derringer_ammo',
+}
+
+
+export function isBag(type: ItemType): boolean {
+  const def = ITEMS[type]
+  return def.bagCols !== undefined && def.bagRows !== undefined
+}
+
+export function createBagContents(type: ItemType): (ItemStack | null)[] {
+  const def = ITEMS[type]
+  const size = (def.bagCols ?? 0) * (def.bagRows ?? 0)
+  return Array.from({ length: size }, () => null)
+}
+
 export interface ContainerPhysics {
   mass: number
   frictionAir: number
@@ -180,6 +200,7 @@ export interface ContainerPhysics {
 export const CONTAINER_PHYSICS: Record<string, ContainerPhysics> = {
   crate:          { mass: 0.8, frictionAir: 0.06, pushForce: 0.00014, ropeStiffness: 0.5 },
   chest:          { mass: 1.2, frictionAir: 0.1,  pushForce: 0.0001,  ropeStiffness: 0.15 },
+  barrel:         { mass: 0.5, frictionAir: 0.06, pushForce: 0.00014, ropeStiffness: 0.5 },
   silver_lockbox: { mass: 1.2, frictionAir: 0.1,  pushForce: 0.0001,  ropeStiffness: 0.15 },
   gold_lockbox:   { mass: 1.2, frictionAir: 0.1,  pushForce: 0.0001,  ropeStiffness: 0.15 },
 }
@@ -253,6 +274,7 @@ export interface ItemStack {
   // Lockbox-only: carried on the item instance so a placed-then-picked-up
   // lockbox is the *same* box — keeps whether it's been unlocked.
   unlocked?: boolean
+  loaded?: number
 }
 
 // Canonical stack copy. Use this anywhere a new ItemStack is created from an
@@ -263,5 +285,6 @@ export function cloneStack(src: ItemStack, count: number = src.count): ItemStack
   if (src.rarity) out.rarity = src.rarity
   if (src.contents) out.contents = src.contents
   if (src.unlocked !== undefined) out.unlocked = src.unlocked
+  if (src.loaded !== undefined) out.loaded = src.loaded
   return out
 }

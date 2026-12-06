@@ -1,6 +1,9 @@
 import Phaser from 'phaser'
 import { state } from '../state'
-import type { DialogueContext, DialogueGraph } from './types'
+import { getLocalPlayer } from '../playerState'
+import { submitIntent } from '../intents'
+import { DIALOGUE_GRAPHS } from './index'
+import type { DialogueContext } from './types'
 
 interface DialogueLine {
   text: string
@@ -10,45 +13,50 @@ interface DialogueLine {
 
 export function runDialogue(
   events: Phaser.Events.EventEmitter,
-  graph: DialogueGraph,
-  ctxExtra?: Partial<DialogueContext>,
+  graphId: string,
+  npc: { npcX?: number; npcY?: number } = {},
 ) {
-  const ctx: DialogueContext = { state, events, ...ctxExtra }
+  const graph = DIALOGUE_GRAPHS[graphId]
+  if (!graph) throw new Error(`runDialogue: no dialogue graph "${graphId}"`)
+  const ctx: DialogueContext = { state, player: getLocalPlayer(), ...npc }
+  const send = (nodeId: string, phase: 'enter' | 'option' | 'close', optionIndex?: number) => {
+    submitIntent({ kind: 'dialogue', graphId, nodeId, phase, optionIndex, npcX: npc.npcX, npcY: npc.npcY })
+  }
   let currentId: string | null = typeof graph.startNode === 'function' ? graph.startNode(ctx) : graph.startNode
   let running = false
 
   const step = () => {
     running = true
     while (currentId !== null) {
-      const node = graph.nodes[currentId]
+      const nodeId: string = currentId
+      const node = graph.nodes[nodeId]
       if (!node) { currentId = null; break }
-      if (node.onEnter) node.onEnter(ctx)
+      if (node.onEnter) send(nodeId, 'enter')
 
       const line: DialogueLine = { text: node.text, speaker: node.speaker }
-      const hasOptions = node.options && node.options.length > 0
-      const nodeCommands = node.commands ?? []
+      const options = node.options ?? []
 
-      if (hasOptions) {
-        const available = node.options!.filter(o => !o.require || o.require(ctx))
-        line.options = available.map(o => ({
-          label: o.label,
-          act: () => {
-            if (o.effect) o.effect(ctx)
-            for (const c of nodeCommands) events.emit('world_command', c)
-            if (o.commands) for (const c of o.commands) events.emit('world_command', c)
-            currentId = o.goto ?? null
-            if (currentId !== null && !running) step()
-          },
-        }))
+      if (options.length > 0) {
+        line.options = []
+        options.forEach((o, index) => {
+          if (o.require && !o.require(ctx)) return
+          line.options!.push({
+            label: o.label,
+            act: () => {
+              send(nodeId, 'option', index)
+              currentId = o.goto ?? null
+              if (currentId !== null && !running) step()
+            },
+          })
+        })
         currentId = null
         events.emit('open-dialogue', [line])
         break
       }
 
-      const nextId = node.goto ?? null
-      currentId = nextId
+      currentId = node.goto ?? null
       events.once('dialogue-closed', () => {
-        for (const c of nodeCommands) events.emit('world_command', c)
+        send(nodeId, 'close')
         if (currentId !== null && !running) step()
       })
       events.emit('open-dialogue', [line])
@@ -59,4 +67,3 @@ export function runDialogue(
 
   step()
 }
-

@@ -1,178 +1,120 @@
-// WalkableInterior.ts — reusable builder for walk-in interior spaces.
-// Used by abandoned house, future barns, etc. Unlike the panel-based interiors,
-// this renders a mini room with a walkable player sprite, item pickups, and
-// an exit hitbox near the door.
-//
-// Item state persists across visits via state.walkableInteriors, keyed by
-// `stateKey` (e.g. "abandoned_house:3"). The first visit seeds state from
-// the spawn config; later visits read from state directly. Picked-up items
-// are spliced out and never respawn.
-
 import Phaser from 'phaser'
 import { COLORS } from '../colors'
-import { BANDIT_SPREAD } from '../world/bandit'
-import { state, PLAYER_BASE_SPEED, CHEST_SLOTS, createContainerContents, type WalkableInteriorItemInstance } from '../game/state'
-import { ITEMS, CONTAINER_PHYSICS, DEFAULT_CONTAINER_PHYSICS, type ItemType, type ItemStack } from '../items/types'
+import { BANDIT_BULLET_DAMAGE } from '../world/bandit'
+import { CarriedBanditView } from '../world/carriedBanditView'
+import { state, PLAYER_DEPTH_DY, CHEST_SLOTS } from '../game/state'
+import { ITEMS, type ItemType, type ItemStack } from '../items/types'
+import { getLocalPlayer, getPlayer, LOCAL_PEER_ID, playerTexture, type PeerId } from '../game/playerState'
+import { submitIntent } from '../game/intents'
+import { aiTargets } from '../game/aiTargets'
+import { interiorLayout, INTERIOR_SCALE, INTERIOR_SPEED_BONUS, INTERIOR_DECOR_SCALE_MULT, INTERIOR_CONTAINER_SCALE_MULT, INTERIOR_PLAYER_SCALE, INTERIOR_MANACLE_ICON_DY, INTERIOR_MANACLE_ICON_SCALE } from '../game/interiors'
 import { UI } from './UI'
-import { makeRng } from '../world/gen'
+import { worldRoll } from '../game/rng'
 import { grabHover } from '../ui/hover'
 import { outlineIcon } from '../ui/iconOutline'
-import { spriteColors } from '../sprites/data'
 import { type WorldContext, type ClickHandlers, TOOL_RANGE, CRATE_RANGE, dispatchClick, resolveAction } from '../game/ItemActionController'
-import { GunController, spawnCrumbs, spawnParticles, tryAxeEnemy } from '../game/combat'
-import { RopeController, CAT_CRATE, CAT_WORLD } from '../world/ropeController'
+import { spawnCrumbs, PLAYER_IFRAME_MS, INTERIOR_BULLET_W, INTERIOR_BULLET_H, bulletsIn, createBulletSprite, gunReticle, playerHitBy, stepBullets, advanceBullets, type Bullet } from '../game/combat'
+import { sharedState } from '../game/sharedState'
+import { isSimulating } from '../game/net/session'
+import { KeyedViews } from '../world/keyedViews'
+import { RemotePlayerViews } from '../world/remotePlayerViews'
+import { RopeController } from '../world/ropeController'
+import { dampenLeash, isNearTiedRope, isRopeAttached } from '../world/ropes'
+import { CrateController, CRATE_HIT_RADIUS, findCrateAt } from '../world/crateController'
+import { DroppedItemController } from '../world/droppedItems'
+import { PlacedDecorController } from '../world/placedDecor'
+import type { BanditController } from '../world/banditController'
+import { attachBanditPresence, createRoomBandits } from './InteriorBanditEncounter'
 
-// ---- config shape ----
-
-// Spawn-config item: only used to seed state on the first visit to a given
-// walkable interior. After that, state is the source of truth.
-export interface WalkableInteriorItem {
+export interface RoomNpc {
+  id: string
+  sprite: string
   x: number
   y: number
-  type: ItemType
-  count?: number
-  rarity?: 'common' | 'rare' | 'pure_quill'
+  scale?: number
+  faceLeft?: boolean
 }
 
-export interface WalkableInteriorConfig {
+export interface RoomConfig {
   stateKey: string
   floorColor: number
   wallColor: number
   floorTexture?: string
   floorTextureScale?: number
-  roomWidth?: number
-  roomHeight?: number
-  wallThickness?: number
   doorSide?: 'top' | 'bottom' | 'left' | 'right'
-  initialItems?: WalkableInteriorItem[]
-  crateSeed?: number
   crateSpawnChance?: number
-  crateContents?: WalkableInteriorItem[]
+  crateContents?: () => ItemStack[]
   cratePos?: { x: number; y: number }
   crateItem?: ItemType
   carpet?: boolean
   wallTrim?: boolean
   wallTrimVariant?: 'default' | 'mission'
-  pews?: boolean
   brickTrim?: boolean
   floorBorder?: boolean
-  props?: {
-    furniture?: { sprite: string; x: number; y: number; scale?: number; solid?: boolean; solidW?: number; solidH?: number }[]
-    npcs?: { sprite: string; x: number; y: number; scale?: number; faceLeft?: boolean; onInteract: () => void }[]
-  }
+  npcs?: RoomNpc[]
+  bandits?: { banditFree: boolean }
 }
 
-export interface WalkableInteriorHandle {
+export interface PresenceOptions {
+  npcInteractions: Record<string, () => void>
+  onExit: () => void
+}
+
+export interface Presence {
+  ctx: WorldContext
+  camera: Phaser.Cameras.Scene2D.Camera
   update: (dt: number) => void
-  onCleanup: () => void
-  floorBounds: { left: number; top: number; right: number; bottom: number; w: number; h: number }
-  getPlayer: () => { x: number; y: number; vx: number; vy: number }
-  collidesAt: (px: number, py: number) => boolean
-  fireHostile: (bx: number, by: number, dirX: number, dirY: number) => void
-  getPlayerBullets: () => Array<{ x: number; y: number; vx: number; vy: number }>
-  damagePlayer: (amount: number) => boolean
-  gun: GunController
-  solidObstacles: Array<{ minX: number; maxX: number; minY: number; maxY: number }>
-  player: Phaser.GameObjects.Sprite
-  dropItem: (x: number, y: number, type: ItemType, count: number) => void
-  clickInterceptors: Array<(wx: number, wy: number, pointer: Phaser.Input.Pointer) => boolean>
-  spawnCarriedVisual: () => void
-  destroyCarriedVisual: () => void
-  setBulletHitTest: (fn: ((b: { x: number; y: number; vx: number; vy: number; fromBandit?: boolean }) => boolean) | null) => void
-  ePromptScanners: Array<(px: number, py: number) => { x: number; y: number; topOffset: number; distSq: number } | null>
-  eKeyInterceptors: Array<(px: number, py: number) => boolean>
+  hurtBlink: () => void
+  onCratePointerDown: (p: Phaser.Input.Pointer) => void
+  setCrateHovered: (hovered: boolean) => void
+  detach: () => void
 }
 
-// ---- constants ----
+export interface Room {
+  update: (dt: number) => void
+  attachPresence: (opts: PresenceOptions) => void
+  detachPresence: () => void
+  presence: () => Presence | null
+  teardown: () => void
+}
 
-const INTERIOR_SCALE = 2           // player renders 2x overworld scale
-const PLAYER_SCALE = 2 * INTERIOR_SCALE   // overworld is 2, interior is 4
+interface RoomParts {
+  scene: Phaser.Scene
+  stateKey: string
+  floor: { left: number; top: number; right: number; bottom: number; w: number; h: number }
+  solids: Array<{ minX: number; maxX: number; minY: number; maxY: number }>
+  door: { cx: number; cy: number; halfW: number; halfLen: number }
+  playerStart: { x: number; y: number }
+  crates: CrateController
+  placedDecor: PlacedDecorController
+  rope: RopeController
+  npcs: Array<{ id: string; sprite: Phaser.GameObjects.Sprite }>
+  bandits: BanditController | null
+}
+
 const ITEM_SCALE_MULT = 1.2
-const CONTAINER_SCALE_MULT = 2
-const PLAYER_HALF = 5 * INTERIOR_SCALE   // collision half-extent, scaled to the 2x interior render
-const PICKUP_RADIUS = 18
-const PICKUP_ATTRACT_RADIUS = 40
-const PICKUP_ATTRACT_EASE = 0.25
-const DROP_JUMP_HEIGHT = 14
-const DROP_JUMP_MS = 360
-const DROP_BOB_AMP = 3
-const DROP_BOB_SPEED = 0.004
-const PICKUP_DELAY_MS = 500
-const CARRIED_MANACLE_DY = -32
-const BANDIT_BULLET_DAMAGE = 1
-const IFRAME_MS = 1000
+const INTERIOR_CRATE_DEPTH_OFFSET = 0
+const INTERACT_RANGE = 80
+const INTERIOR_PLACE_PREVIEW_SCALE = 1.25
+const PLAYER_HALF = 5 * INTERIOR_SCALE
 const HURT_BLINK_DELAY = 100
 const HURT_BLINK_COUNT = 9
+const ROOM_ROPE_COLOR = 0x5C3A1A
 
-function darkenColor(hex: number, factor: number): number {
-  const r = (hex >> 16) & 0xff
-  const g = (hex >> 8) & 0xff
-  const b = hex & 0xff
-  return (Math.round(r * factor) << 16) | (Math.round(g * factor) << 8) | Math.round(b * factor)
-}
-
-// ---- builder ----
-
-function spawnDroppedInteriorSprite(
-  scene: Phaser.Scene, x: number, y: number, type: ItemType, scaleMult: number,
-): Phaser.GameObjects.Sprite {
-  const def = ITEMS[type]
-  const sprite = scene.add.sprite(x, y, def.sprite)
-    .setScale(def.scale * scaleMult)
-    .setDepth(y - 12)
-  sprite.setData('baseY', y)
-  sprite.setData('bobPhase', -state.gameTime * DROP_BOB_SPEED - Math.PI / 2)
-  sprite.setData('pickupAt', state.gameTime + PICKUP_DELAY_MS)
-  sprite.setData('settled', false)
-  sprite.y = y - DROP_JUMP_HEIGHT
-  scene.tweens.add({
-    targets: sprite,
-    y,
-    duration: DROP_JUMP_MS,
-    ease: 'Bounce.easeOut',
-    onComplete: () => {
-      sprite.setData('baseY', y + DROP_BOB_AMP)
-      sprite.setData('bobPhase', -state.gameTime * DROP_BOB_SPEED - Math.PI / 2)
-      sprite.setData('settled', true)
-    },
-  })
-  outlineIcon(sprite, COLORS.white)
-  return sprite
-}
-
-export function buildWalkableInterior(
-  scene: Phaser.Scene,
-  config: WalkableInteriorConfig,
-  exitFn: () => void,
-): WalkableInteriorHandle {
+export function buildRoom(scene: Phaser.Scene, config: RoomConfig): Room {
+  const layout = interiorLayout(config.stateKey)
+  if (!layout) throw new Error(`No interior layout for ${config.stateKey}`)
   const screenW = scene.cameras.main.width
   const screenH = scene.cameras.main.height
-  const roomFracW = config.roomWidth ?? 0.65
-  const roomFracH = config.roomHeight ?? 0.7
-  const wallT = config.wallThickness ?? 60
+  const wallT = layout.wallThickness
   const doorSide = config.doorSide ?? 'bottom'
+  const { left: roomLeft, top: roomTop, right: roomRight, bottom: roomBottom, w: roomOuterW, h: roomOuterH, cx: roomCX, cy: roomCY } = layout.room
+  const { left: floorLeft, top: floorTop, right: floorRight, bottom: floorBottom, w: floorW, h: floorH } = layout.floor
+  const boundsW = Math.max(screenW, layout.worldW)
+  const boundsH = Math.max(screenH, layout.worldH)
+  scene.cameras.main.setBounds(roomCX - boundsW / 2, roomCY - boundsH / 2, boundsW, boundsH)
 
-  const roomOuterW = Math.round(screenW * roomFracW)
-  const roomOuterH = Math.round(screenH * roomFracH)
-  const worldW = Math.max(screenW, roomOuterW + 200)
-  const worldH = Math.max(screenH, roomOuterH + 200)
-  const roomCX = Math.round(worldW / 2)
-  const roomCY = Math.round(worldH / 2)
-  scene.cameras.main.setBounds(0, 0, worldW, worldH)
-  const roomLeft = roomCX - Math.round(roomOuterW / 2)
-  const roomTop = roomCY - Math.round(roomOuterH / 2)
-  const roomRight = roomLeft + roomOuterW
-  const roomBottom = roomTop + roomOuterH
-
-  const floorLeft = roomLeft + wallT
-  const floorTop = roomTop + wallT
-  const floorRight = roomRight - wallT
-  const floorBottom = roomBottom - wallT
-  const floorW = floorRight - floorLeft
-  const floorH = floorBottom - floorTop
-  const w = screenW
-
-  scene.add.rectangle(worldW / 2, worldH / 2, worldW, worldH, 0x000000).setDepth(-50)
+  scene.add.rectangle(roomCX, roomCY, boundsW, boundsH, 0x000000).setDepth(-50)
 
   scene.add.rectangle(roomCX, roomCY, roomOuterW, roomOuterH, config.wallColor).setDepth(-40)
 
@@ -246,58 +188,30 @@ export function buildWalkableInterior(
     }
   }
 
-  const solidObstacles: Array<{ minX: number; maxX: number; minY: number; maxY: number }> = []
-  if (config.pews && scene.textures.exists('pew')) {
-    const pewScale = 3
-    const pewSpriteW = 64
-    const pewSpriteH = 22
-    const pewW = pewSpriteW * pewScale
-    const pewH = pewSpriteH * pewScale
-    const pewCount = 8
-    const aisleGap = pewW * 0.35
-    const usableH = floorH - 120
-    const spacingY = usableH / pewCount
-    const leftCX = floorLeft + floorW / 2 - aisleGap / 2 - pewW / 2
-    const rightCX = floorLeft + floorW / 2 + aisleGap / 2 + pewW / 2
-    const startY = floorTop + 60 + spacingY / 2
-    for (let i = 2; i < pewCount; i++) {
-      const cy = startY + i * spacingY
-      const leftPew = scene.add.image(leftCX, cy, 'pew').setScale(pewScale).setDepth(cy).setTint(0xd8d8d8)
-      const rightPew = scene.add.image(rightCX, cy, 'pew').setScale(pewScale).setDepth(cy).setTint(0xd8d8d8)
-      solidObstacles.push({ minX: leftPew.x - pewW / 2, maxX: leftPew.x + pewW / 2, minY: leftPew.y - pewH / 2, maxY: leftPew.y + pewH / 2 })
-      solidObstacles.push({ minX: rightPew.x - pewW / 2, maxX: rightPew.x + pewW / 2, minY: rightPew.y - pewH / 2, maxY: rightPew.y + pewH / 2 })
+  const solidObstacles = layout.solids
+  if (scene.textures.exists('pew')) {
+    for (const pew of layout.pews) {
+      scene.add.image(pew.x, pew.y, 'pew').setScale(layout.pewScale).setDepth(pew.y).setTint(0xd8d8d8)
     }
   }
 
-  const npcSprites: Array<{ sprite: Phaser.GameObjects.Sprite; onInteract: () => void }> = []
-  if (config.props?.furniture) {
-    for (const f of config.props.furniture) {
-      const wx = floorLeft + f.x * floorW
-      const wy = floorTop + f.y * floorH
-      const spr = scene.add.sprite(wx, wy, f.sprite).setScale(f.scale ?? 3).setDepth(wy)
-      if (f.solid) {
-        const hw = (f.solidW ?? spr.displayWidth) / 2
-        const hh = (f.solidH ?? spr.displayHeight) / 2
-        solidObstacles.push({ minX: spr.x - hw, maxX: spr.x + hw, minY: spr.y - hh, maxY: spr.y + hh })
-      }
-    }
-  }
-  if (config.props?.npcs) {
-    for (const n of config.props.npcs) {
+  const npcSprites: Array<{ id: string; sprite: Phaser.GameObjects.Sprite }> = []
+  if (config.npcs) {
+    for (const n of config.npcs) {
       const wx = floorLeft + n.x * floorW
       const wy = floorTop + n.y * floorH
-      const spr = scene.add.sprite(wx, wy, n.sprite).setScale(n.scale ?? PLAYER_SCALE).setDepth(wy)
+      const spr = scene.add.sprite(wx, wy, n.sprite).setScale(n.scale ?? INTERIOR_PLAYER_SCALE).setDepth(wy)
       if (n.faceLeft) spr.setFlipX(true)
       outlineIcon(spr, COLORS.black)
-      npcSprites.push({ sprite: spr, onInteract: n.onInteract })
+      npcSprites.push({ id: n.id, sprite: spr })
     }
   }
 
-  if (config.pews) {
+  if (layout.pews.length > 0) {
     const shaftCount = 3
     const shaftW = 180
     const shaftLen = floorW * 0.35
-    const shaftSkew = 40
+
     const usableH = floorH - 200
     const spacingY = usableH / shaftCount
     const startY = floorTop + 140 + spacingY / 2
@@ -314,11 +228,11 @@ export function buildWalkableInterior(
       const yBot = cy + shaftW / 2
       const topCap = shaftW * 0.3
       g.beginPath()
-      g.moveTo(x0-14, yTop+5)              // top left
-      g.lineTo(x0-14, yTop + 65)         // top right
-      g.lineTo(x0 - 120, yBot)        // bottom right
-      g.lineTo(x1, yBot)              // bottom left light shaft on the floor
-      g.lineTo(x1, yBot - topCap)     // upper left light shaft on the floor
+      g.moveTo(x0-14, yTop+5)
+      g.lineTo(x0-14, yTop + 65)
+      g.lineTo(x0 - 120, yBot)
+      g.lineTo(x1, yBot)
+      g.lineTo(x1, yBot - topCap)
       g.closePath()
       g.fillPath()
 
@@ -401,374 +315,363 @@ export function buildWalkableInterior(
     scene.add.image(doorCX, doorCY, 'door').setScale(doorScale).setDepth(-33).setAngle(90).setTint(doorTint)
   }
 
-  // ---- seed state on first visit, then read from state ----
-  if (state.walkableInteriors[config.stateKey] === undefined) {
-    state.walkableInteriors[config.stateKey] = (config.initialItems ?? []).map<WalkableInteriorItemInstance>(it => ({
-      x: it.x,
-      y: it.y,
-      type: it.type,
-      count: it.count ?? 1,
-    }))
-  }
-  const liveItems = state.walkableInteriors[config.stateKey]
+  const { toWorld, toStored } = layout
+  if (state.walkableInteriors[config.stateKey] === undefined) state.walkableInteriors[config.stateKey] = []
+  const drops = new DroppedItemController({
+    scene,
+    items: state.walkableInteriors[config.stateKey],
+    toWorld,
+    toStored,
+    scaleMult: ITEM_SCALE_MULT,
+    outlineColor: COLORS.white,
+  })
+  if (state.interiorDecor[config.stateKey] === undefined) state.interiorDecor[config.stateKey] = []
+  const placedDecor = new PlacedDecorController({
+    scene,
+    items: state.interiorDecor[config.stateKey],
+    toWorld,
+    toStored,
+    scaleMult: INTERIOR_DECOR_SCALE_MULT,
+    outlineColor: COLORS.white,
+    onDestroyed: (x, y, type) => drops.drop(x, y, { type, count: 1 }),
+  })
 
-  // ---- seed crate into state.placedCrates on first visit ----
-  if (state.walkableInteriorCrates[config.stateKey] === undefined) {
-    const rng = makeRng(config.crateSeed ?? 0)
+  let presence: Presence | null = null
+  const crates = new CrateController({
+    scene,
+    interiorKey: config.stateKey,
+    scaleMult: INTERIOR_CONTAINER_SCALE_MULT,
+    massMult: INTERIOR_SCALE * INTERIOR_CONTAINER_SCALE_MULT,
+    depthOffset: INTERIOR_CRATE_DEPTH_OFFSET,
+    outlineColor: COLORS.white,
+    onPointerDown: (_crate, p) => presence?.onCratePointerDown(p),
+    onPointerOver: () => presence?.setCrateHovered(true),
+    onPointerOut: () => presence?.setCrateHovered(false),
+    dropStack: (x, y, stack, flyFromX) => drops.drop(x, y, stack, flyFromX),
+  })
+
+  if (isSimulating() && !state.interiorCrateRolled[config.stateKey]) {
     const chance = config.crateSpawnChance ?? 1
-    if (rng() < chance && config.crateContents !== undefined) {
+    if (config.crateContents !== undefined && worldRoll() < chance) {
       const contents: (ItemStack | null)[] = Array.from({ length: CHEST_SLOTS }, () => null)
-      config.crateContents.forEach((it, i) => {
-        if (i < CHEST_SLOTS) contents[i] = { type: it.type, count: it.count ?? 1, rarity: it.rarity }
+      config.crateContents().forEach((stack, i) => {
+        if (i < CHEST_SLOTS) contents[i] = stack
       })
       const pos = config.cratePos ?? { x: 0.5, y: 0.5 }
       const cx = Math.round(floorLeft + floorW * pos.x)
       const cy = Math.round(floorTop + floorH * pos.y)
       const crateItem = (config.crateItem ?? 'chest') as ItemType
-      state.placedCrates.push({ x: cx, y: cy, item: crateItem, contents, unlocked: true, interior: config.stateKey })
+      crates.place(cx, cy, crateItem, contents, true)
     }
-    state.walkableInteriorCrates[config.stateKey] = 'seeded' as any
-  }
-
-  // Crates belonging to this interior — parallel sprite/body arrays indexed by
-  // their position in state.placedCrates. Rebuilt on each visit.
-  const interiorCrateIndices: number[] = []
-  const interiorCrateSprites: (Phaser.GameObjects.Sprite | null)[] = []
-  const interiorCrateBodies: (MatterJS.BodyType | null)[] = []
-
-  const spawnInteriorCrate = (idx: number) => {
-    const c = state.placedCrates[idx]
-    const def = ITEMS[c.item as keyof typeof ITEMS]
-    const sprite = scene.add.sprite(c.x, c.y, def.sprite)
-      .setScale(def.scale * CONTAINER_SCALE_MULT)
-      .setDepth(c.y)
-      .setInteractive()
-    const phys = CONTAINER_PHYSICS[c.item] ?? DEFAULT_CONTAINER_PHYSICS
-    const interiorMassScale = INTERIOR_SCALE * CONTAINER_SCALE_MULT
-    const body = scene.matter.add.rectangle(c.x, c.y, sprite.displayWidth, sprite.displayHeight, { frictionAir: phys.frictionAir, mass: phys.mass * interiorMassScale, collisionFilter: { category: CAT_CRATE, mask: CAT_WORLD | CAT_CRATE } })
-    scene.matter.body.setInertia(body, Infinity)
-    interiorCrateIndices.push(idx)
-    interiorCrateSprites.push(sprite)
-    interiorCrateBodies.push(body)
-  }
-
-  for (let i = 0; i < state.placedCrates.length; i++) {
-    if (state.placedCrates[i].interior === config.stateKey) spawnInteriorCrate(i)
+    state.interiorCrateRolled[config.stateKey] = true
   }
 
   const spawnInset = doorHalfLen + PLAYER_HALF + 4
   const floorCX = floorLeft + floorW / 2
   const floorCY = floorTop + floorH / 2
-  const playerStartX = doorSide === 'left' ? floorLeft + spawnInset
-    : doorSide === 'right' ? floorRight - spawnInset
-    : floorCX
-  const playerStartY = doorSide === 'top' ? floorTop + spawnInset
-    : doorSide === 'bottom' ? floorBottom - spawnInset
-    : floorCY
-  const player = scene.add.sprite(playerStartX, playerStartY, 'player')
-    .setScale(PLAYER_SCALE)
-    .setDepth(900)
+  const playerStart = {
+    x: doorSide === 'left' ? floorLeft + spawnInset
+      : doorSide === 'right' ? floorRight - spawnInset
+      : floorCX,
+    y: doorSide === 'top' ? floorTop + spawnInset
+      : doorSide === 'bottom' ? floorBottom - spawnInset
+      : floorCY,
+  }
+
+  const bulletViews = new KeyedViews<Bullet, Phaser.GameObjects.Sprite>(
+    b => String(b.id),
+    b => createBulletSprite(scene, b, INTERIOR_BULLET_W, INTERIOR_BULLET_H, COLORS.white),
+    s => s.destroy(),
+    (s, b) => s.setPosition(b.x, b.y),
+  )
+  const rope = new RopeController(scene, null, config.stateKey, (id) => crates.body(id), ROOM_ROPE_COLOR)
+
+  const bandits = config.bandits
+    ? createRoomBandits({
+      scene,
+      stateKey: config.stateKey,
+      banditFree: config.bandits.banditFree,
+      collidesAt: layout.collidesAt,
+      floorBounds: layout.floor,
+      dropItem: (x, y, type, count) => drops.drop(x, y, { type, count }),
+    })
+    : null
+
+  const damagePlayer = (peerId: PeerId, amount: number): boolean => {
+    const p = getPlayer(peerId)
+    if (!p) return false
+    if (state.gameTime < p.invulnerableUntil) return false
+    p.changeHealth(-amount)
+    p.invulnerableUntil = state.gameTime + PLAYER_IFRAME_MS
+    if (peerId === LOCAL_PEER_ID) presence?.hurtBlink()
+    return true
+  }
+
+  const pushCrates = (dt: number) => {
+    for (const t of aiTargets(config.stateKey)) {
+      const p = getPlayer(t.peerId)
+      if (!p || (p.moveDirX === 0 && p.moveDirY === 0)) continue
+      const step = ((p.moveSpeed() + INTERIOR_SPEED_BONUS) * dt) / 1000
+      crates.push(t.x + p.moveDirX * step, t.y + p.moveDirY * step, PLAYER_HALF, p.moveDirX, p.moveDirY)
+    }
+  }
+
+  const parts: RoomParts = {
+    scene,
+    stateKey: config.stateKey,
+    floor: layout.floor,
+    solids: solidObstacles,
+    door: { cx: doorCX, cy: doorCY, halfW: doorHalfW, halfLen: doorHalfLen },
+    playerStart,
+    crates,
+    placedDecor,
+    rope,
+    npcs: npcSprites,
+    bandits,
+  }
+
+  const update = (dt: number) => {
+    const simulating = isSimulating()
+    presence?.update(dt)
+    if (simulating) pushCrates(dt)
+    rope.update()
+    if (!simulating) advanceBullets(config.stateKey, dt)
+    else stepBullets(config.stateKey, dt, (b) => {
+      if (b.x < floorLeft || b.x > floorRight || b.y < floorTop || b.y > floorBottom) return true
+      if (b.owner === null) {
+        const hit = playerHitBy(b)
+        if (hit !== null) {
+          damagePlayer(hit, BANDIT_BULLET_DAMAGE)
+          return true
+        }
+      } else if (bandits && bandits.bulletHit(b)) {
+        return true
+      }
+      return crates.blocks(b.x, b.y, 0)
+    })
+    bulletViews.sync(bulletsIn(config.stateKey))
+    drops.sync()
+
+    if (simulating) for (const { body: ccb, w, h } of crates.all()) {
+      const chw = w / 2
+      const chh = h / 2
+      const v = ccb.velocity
+      const bx = ccb.position.x
+      const by = ccb.position.y
+      let nvx = v.x
+      let nvy = v.y
+      if (bx - chw <= floorLeft && nvx < 0) nvx = 0
+      if (bx + chw >= floorRight && nvx > 0) nvx = 0
+      if (by - chh <= floorTop && nvy < 0) nvy = 0
+      if (by + chh >= floorBottom && nvy > 0) nvy = 0
+      if (nvx !== v.x || nvy !== v.y) {
+        scene.matter.body.setVelocity(ccb, { x: nvx, y: nvy })
+      }
+    }
+
+    crates.update()
+    placedDecor.sync()
+    if (simulating) bandits?.simulate(dt)
+    bandits?.sync()
+  }
+
+  const detachPresence = () => {
+    if (!presence) return
+    const p = presence
+    presence = null
+    p.detach()
+  }
+
+  const teardown = () => {
+    detachPresence()
+    rope.clearAll()
+    if (isSimulating()) sharedState.bullets = sharedState.bullets.filter(b => b.space !== config.stateKey)
+    bulletViews.sync([])
+    crates.destroyAll()
+    drops.destroy()
+    bandits?.destroy()
+  }
+
+  return {
+    update,
+    attachPresence: (opts) => {
+      detachPresence()
+      presence = attachPresence(parts, opts)
+    },
+    detachPresence,
+    presence: () => presence,
+    teardown,
+  }
+}
+
+function attachPresence(room: RoomParts, opts: PresenceOptions): Presence {
+  const { scene, crates, placedDecor, rope, npcs, bandits } = room
+  const { left: floorLeft, top: floorTop, right: floorRight, bottom: floorBottom, w: floorW, h: floorH } = room.floor
+  const camera = scene.cameras.main
+
+  const player = scene.add.sprite(room.playerStart.x, room.playerStart.y, playerTexture(getLocalPlayer()))
+    .setScale(INTERIOR_PLAYER_SCALE)
+    .setDepth(room.playerStart.y + PLAYER_DEPTH_DY * INTERIOR_SCALE)
   outlineIcon(player, COLORS.black)
+  const here = { key: room.stateKey, x: room.playerStart.x, y: room.playerStart.y }
+  getLocalPlayer().interior = here
+  const remotePlayers = new RemotePlayerViews(scene, room.stateKey, {
+    scale: INTERIOR_PLAYER_SCALE,
+    depthDY: PLAYER_DEPTH_DY * INTERIOR_SCALE,
+    outlineColor: COLORS.black,
+  })
 
-  let playerVX = 0
-  let playerVY = 0
-  let invulnerableUntil = 0
 
-  let carriedBanditSprite: Phaser.GameObjects.Sprite | null = null
-  let carriedManacleSprite: Phaser.GameObjects.Sprite | null = null
+  const carriedView = new CarriedBanditView(scene, {
+    banditScale: INTERIOR_PLAYER_SCALE,
+    banditOutlineColor: COLORS.black,
+    manacleScale: INTERIOR_MANACLE_ICON_SCALE,
+    manacleDY: INTERIOR_MANACLE_ICON_DY,
+    manacleOutlineColor: COLORS.worldBg,
+  })
+  carriedView.sync(player.x, player.y, player.depth)
   const clickInterceptors: Array<(wx: number, wy: number, pointer: Phaser.Input.Pointer) => boolean> = []
-  let bulletHitTest: ((b: { x: number; y: number; vx: number; vy: number; fromBandit?: boolean }) => boolean) | null = null
   const ePromptScanners: Array<(px: number, py: number) => { x: number; y: number; topOffset: number; distSq: number } | null> = []
   const eKeyInterceptors: Array<(px: number, py: number) => boolean> = []
-  if (state.carriedBandit) {
-    carriedBanditSprite = scene.add.sprite(player.x, player.y - 16, 'player').setScale(PLAYER_SCALE).setDepth(901)
-    outlineIcon(carriedBanditSprite, COLORS.black)
-    carriedManacleSprite = outlineIcon(
-      scene.add.sprite(player.x, player.y - 16 + CARRIED_MANACLE_DY, 'item_manacles').setScale(2).setDepth(902),
-      COLORS.worldBg,
-    )
-  }
-  scene.cameras.main.startFollow(player, true, 0.15, 0.15)
+  camera.setVisible(true)
+  camera.startFollow(player, true, 0.15, 0.15)
+  rope.setPlayer(player)
 
   const floor = scene.add.rectangle(floorLeft + floorW / 2, floorTop + floorH / 2, floorW * 3, floorH * 3, 0x000000, 0)
     .setInteractive()
     .setDepth(-10)
 
-  const gun = new GunController(state.worldSeed + 1234, 9, 4)
-  gun.setBulletOutline(0xFFFFFF)
-  const rope = new RopeController(scene, player, 0x5C3A1A)
-  rope.onRopeConsumed = () => {
-    for (let i = 0; i < state.inventory.length; i++) {
-      const s = state.inventory[i]
-      if (s && s.type === 'rope') {
-        s.count -= 1
-        if (s.count <= 0) state.inventory[i] = null
-        scene.registry.events.emit('inventory-changed')
-        break
-      }
-    }
-  }
-  let lastChopAt = 0
+  let crateHovered = false
   const interiorHorseGear = { value: 0 }
-  const walkableCtx: WorldContext = {
+  const ctx: WorldContext = {
     playerX: () => player.x,
     playerY: () => player.y,
     canDestroyCrate: (wx, wy) => {
       const dx = wx - player.x
       const dy = wy - player.y
-      if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return null
-      const hitSq = 26 * 26
-      for (let i = 0; i < interiorCrateIndices.length; i++) {
-        const body = interiorCrateBodies[i]
-        if (!body) continue
-        const cdx = wx - body.position.x
-        const cdy = wy - body.position.y
-        if (cdx * cdx + cdy * cdy <= hitSq) return interiorCrateIndices[i]
-      }
-      return null
+      return dx * dx + dy * dy <= TOOL_RANGE * TOOL_RANGE && findCrateAt(wx, wy, CRATE_HIT_RADIUS, room.stateKey) !== null
     },
-    canDestroyPost: () => null,
-    canDestroyGate: () => null,
-    canDestroyPlot: () => null,
-    canDestroyPipe: () => null,
+    canDestroyDecor: (wx, wy) => {
+      const dx = wx - player.x
+      const dy = wy - player.y
+      return dx * dx + dy * dy <= TOOL_RANGE * TOOL_RANGE && placedDecor.nearest(wx, wy) !== null
+    },
+    canDestroyPost: () => false,
+    canDestroyGate: () => false,
+    canDestroyPlot: () => false,
+    canDestroyPipe: () => false,
     canDestroyWood: () => false,
+    canDestroyTrough: () => false,
     canChopTree: () => false,
     canMineRock: () => false,
     canMount: () => null,
     canDismount: () => null,
     canOpenCrate: (wx, wy) => {
-      const hitSq = 26 * 26
-      for (let i = 0; i < interiorCrateIndices.length; i++) {
-        const body = interiorCrateBodies[i]
-        if (!body) continue
-        const cdx = wx - body.position.x
-        const cdy = wy - body.position.y
-        if (cdx * cdx + cdy * cdy > hitSq) continue
-        const pdx = player.x - body.position.x
-        const pdy = player.y - body.position.y
-        if (pdx * pdx + pdy * pdy <= CRATE_RANGE * CRATE_RANGE) return interiorCrateIndices[i]
-      }
-      return null
+      const id = crates.nearest(wx, wy, CRATE_HIT_RADIUS)
+      const c = id !== null ? crates.get(id) : undefined
+      if (!c) return null
+      const pdx = player.x - c.x
+      const pdy = player.y - c.y
+      return pdx * pdx + pdy * pdy <= CRATE_RANGE * CRATE_RANGE ? c.id : null
     },
-    canToggleGate: () => null,
+    canToggleGate: () => false,
     canTalkToNpc: () => null,
     findPlantableDirtSpot: () => false,
-    isNearTiedRope: (wx, wy) => rope.isNearTiedRope(wx, wy, player.x, player.y, TOOL_RANGE),
-    isRopeAttached: () => rope.isAttached(),
+    isNearTiedRope: (wx, wy) => isNearTiedRope(room.stateKey, wx, wy, player.x, player.y, TOOL_RANGE),
+    isRopeAttached: () => isRopeAttached(LOCAL_PEER_ID, room.stateKey),
     crateReach: () => TOOL_RANGE,
-    get gunAmmo() { return gun.gunAmmo },
-    set gunAmmo(v) { gun.gunAmmo = v },
-    get lastFireAt() { return gun.lastFireAt },
-    set lastFireAt(v) { gun.lastFireAt = v },
-    get gunFullReloadUntil() { return gun.gunFullReloadUntil },
-    set gunFullReloadUntil(v) { gun.gunFullReloadUntil = v },
-    get lastGunSlot() { return gun.lastGunSlot },
-    set lastGunSlot(v) { gun.lastGunSlot = v },
+    placePreviewScale: INTERIOR_PLACE_PREVIEW_SCALE,
+    gunReticle: () => gunReticle(getLocalPlayer()),
+
     get horseGear() { return interiorHorseGear.value },
     set horseGear(v) { interiorHorseGear.value = v },
   }
-  const interiorScene = scene.scene.get('Interior') as any
-  interiorScene.walkableCtx = walkableCtx
-  ;(scene as any).getCrateBody = (index: number): MatterJS.BodyType | null => {
-    const localIdx = interiorCrateIndices.indexOf(index)
-    if (localIdx < 0) return null
-    return interiorCrateBodies[localIdx] ?? null
-  }
 
-  const destroyInteriorCrate = (stateIdx: number): boolean => {
-    const i = interiorCrateIndices.indexOf(stateIdx)
-    if (i < 0) return false
-    const body = interiorCrateBodies[i]
-    const sprite = interiorCrateSprites[i]
-    if (!body || !sprite) return false
+  let ePrompt: Phaser.GameObjects.Container | null = null
 
-    const bx = body.position.x
-    const by = body.position.y
-    const crate = state.placedCrates[stateIdx]
-    const crateItem = crate.item
-
-    spawnParticles(scene, bx, by, spriteColors(ITEMS[crateItem as keyof typeof ITEMS].sprite))
-
-    const isLockbox = crateItem === 'silver_lockbox' || crateItem === 'gold_lockbox'
-    if (isLockbox) {
-      liveItems.push({ x: (bx - floorLeft) / floorW, y: (by - floorTop) / floorH, type: crateItem, count: 1 })
-      floorSprites.push(spawnDroppedInteriorSprite(scene, bx, by, crateItem, ITEM_SCALE_MULT))
-    } else {
-      liveItems.push({ x: (bx - floorLeft) / floorW, y: (by - floorTop) / floorH, type: crateItem, count: 1 })
-      floorSprites.push(spawnDroppedInteriorSprite(scene, bx, by, crateItem, ITEM_SCALE_MULT))
-      const spillRng = makeRng(Math.floor(bx * 1000 + by))
-      for (const stack of crate.contents) {
-        if (!stack) continue
-        const landX = bx + (spillRng() - 0.5) * 48
-        const landY = by + (spillRng() - 0.5) * 48
-        liveItems.push({ x: (landX - floorLeft) / floorW, y: (landY - floorTop) / floorH, type: stack.type, count: stack.count })
-        floorSprites.push(spawnDroppedInteriorSprite(scene, landX, landY, stack.type, ITEM_SCALE_MULT))
-      }
-    }
-
-    sprite.destroy()
-    interiorCrateSprites[i] = null
-    if (body) scene.matter.world.remove(body)
-    interiorCrateBodies[i] = null
-    state.placedCrates.splice(stateIdx, 1)
-    interiorCrateIndices.splice(i, 1)
-    interiorCrateSprites.splice(i, 1)
-    interiorCrateBodies.splice(i, 1)
-    for (let j = 0; j < interiorCrateIndices.length; j++) {
-      if (interiorCrateIndices[j] > stateIdx) interiorCrateIndices[j]--
-    }
-    if (ePrompt) ePrompt.setVisible(false)
+  const eatSelected = (): boolean => {
+    const self = getLocalPlayer()
+    const selected = self.inventory[self.selectedInventorySlot]
+    const def = selected ? ITEMS[selected.type] : null
+    if (!submitIntent({ kind: 'eat', slot: self.selectedInventorySlot })) return false
+    if (def?.crumbColor != null) spawnCrumbs(scene, player.x, player.y, def.crumbColor)
     return true
   }
 
-  const interiorHandlers: ClickHandlers = {
-    untieRope: (wx, wy) => rope.untieAtClick(wx, wy, player.x, player.y, TOOL_RANGE),
-    setAxeSwung: (swung) => { const u = scene.scene.get('UI') as UI; u.getCursorController()?.setAxeSwung(swung) },
-    eatFromSlot: () => !!state.eatFromSlot(state.selectedInventorySlot, scene.registry),
-    spawnCrumbs: (x, y, color) => spawnCrumbs(scene, x, y, color),
-    fireBullet: (tx, ty) => gun.fire(scene, player.x, player.y, tx, ty),
-    tryDestroyCrate: (targetIndex) => destroyInteriorCrate(targetIndex),
+  const handlers: ClickHandlers = {
+    untieRope: (wx, wy) => submitIntent({ kind: 'untie-rope', x: wx, y: wy }),
+
+    eatFromSlot: eatSelected,
+    fireBullet: (tx, ty) => submitIntent({ kind: 'fire', tx, ty }),
+    tryDestroyCrate: (wx, wy) => {
+      if (!submitIntent({ kind: 'destroy-crate', x: wx, y: wy })) return false
+      if (ePrompt) ePrompt.setVisible(false)
+      return true
+    },
+    tryDestroyDecor: (wx, wy) => submitIntent({ kind: 'destroy-decor', x: wx, y: wy }),
     tryDestroyPost: () => false,
     tryDestroyGate: () => false,
     tryDestroyPlot: () => false,
     tryDestroyPipe: () => false,
     tryDestroyWood: () => false,
+    tryDestroyTrough: () => false,
     tryChop: () => false,
     tryMine: () => false,
     tryDig: () => false,
     tryToggleGate: () => false,
+    tryPlantSapling: () => false,
+    tryPlaceDeed: () => false,
+    tryToolGeneric: () => false,
+    startPostDrag: () => false,
+    tryPlacePlank: () => false,
+    startTroughDrag: () => false,
+    startGateDrag: () => false,
+    cycleHorseGear: () => false,
+    tryMount: () => false,
+    tryDismount: () => false,
 
-    tryAxeEnemy: (wx, wy) => {
-      const tool = state.getSelectedTool()
-      const dmg = tool?.combat != null ? 3 : 0
-      const result = tryAxeEnemy(player.x, player.y, wx, wy, dmg, lastChopAt)
-      lastChopAt = result.newChopAt
-      return result.hit
-    },
-    tryPlaceCrate: (wx, wy) => {
-      const slotIdx = state.selectedInventorySlot
-      const stack = state.inventory[slotIdx]
-      if (!stack || (stack.type !== 'crate' && stack.type !== 'chest' && stack.type !== 'silver_lockbox' && stack.type !== 'gold_lockbox')) return false
-      const dx = wx - player.x
-      const dy = wy - player.y
-      if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
-      const GRID = 10
-      const cx = Math.round(wx / GRID) * GRID
-      const cy = Math.round(wy / GRID) * GRID
-      if (state.placedCrates.some(c => c.interior === config.stateKey && c.x === cx && c.y === cy)) return false
-      const isLockbox = stack.type === 'silver_lockbox' || stack.type === 'gold_lockbox'
-      const contents = isLockbox && stack.contents ? stack.contents : createContainerContents(stack.type)
-      const unlocked = isLockbox ? (stack.unlocked ?? false) : true
-      const newIdx = state.placedCrates.length
-      state.placedCrates.push({ x: cx, y: cy, item: stack.type, contents, unlocked, interior: config.stateKey })
-      spawnInteriorCrate(newIdx)
-      attachCrateHandlers(interiorCrateSprites[interiorCrateSprites.length - 1]!)
-      stack.count -= 1
-      if (stack.count <= 0) state.inventory[slotIdx] = null
-      scene.registry.events.emit('inventory-changed')
-      return true
-    },
-    tryOpenCrate: (targetIndex) => {
+    tryAxeEnemy: (wx, wy) => submitIntent({ kind: 'melee', x: wx, y: wy }),
+    tryPlaceCrate: (wx, wy) => submitIntent({ kind: 'place-crate', x: wx, y: wy }),
+    tryPlaceDecor: (wx, wy) => submitIntent({ kind: 'place-decor', x: wx, y: wy }),
+    tryOpenCrate: (targetId) => {
       const ui = scene.scene.get('UI') as UI
       if (ui.isCrateOpen()) return false
-      scene.registry.events.emit('open-crate', targetIndex)
+      scene.registry.events.emit('open-crate', targetId)
       return true
     },
-    throwRope: (tx, ty) => {
-      const sel = state.inventory[state.selectedInventorySlot]
-      if (!sel || sel.type !== 'rope') return false
-      return rope.throw(tx, ty)
-    },
+    throwRope: (tx, ty) => submitIntent({ kind: 'throw-rope', tx, ty }),
   }
-
-  scene.input.on('pointerup', () => {
-    const ui = scene.scene.get('UI') as UI
-    ui.getCursorController()?.setAxeSwung(false)
-  })
 
   floor.on('pointerdown', (p: Phaser.Input.Pointer) => {
     const ui = scene.scene.get('UI') as UI
     const drag = ui.getDragController()
 
     if (drag && drag.isHolding()) {
-      if (p.rightButtonDown()) return
-      if (ui.isPointerOverInventory(p.x, p.y)) return
-      const stack = drag.takeHeld()
-      if (stack) {
-        const wp = scene.cameras.main.getWorldPoint(p.x, p.y)
-        const dropX = wp.x
-        const dropY = wp.y
-        console.log(`[interior drop] ${stack.type} @ ${Math.round(dropX)}, ${Math.round(dropY)} (norm ${((dropX - floorLeft) / floorW).toFixed(3)}, ${((dropY - floorTop) / floorH).toFixed(3)})`)
-        liveItems.push({ x: (dropX - floorLeft) / floorW, y: (dropY - floorTop) / floorH, type: stack.type, count: stack.count })
-        floorSprites.push(spawnDroppedInteriorSprite(scene, dropX, dropY, stack.type, ITEM_SCALE_MULT))
-      }
+      if (p.rightButtonDown() || ui.isPointerOverInventory(p.x, p.y)) return
+      const wp = camera.getWorldPoint(p.x, p.y)
+      submitIntent({ kind: 'cursor-to-world', x: wp.x, y: wp.y })
       return
     }
 
     if (p.rightButtonDown()) {
-      const heldDef = drag.isHolding() ? drag.peekEdibleDef() : undefined
-      if (heldDef && drag.tryEatHeld()) {
-        state.applyFoodEffects(heldDef, scene.registry)
-        if (heldDef.crumbColor != null) spawnCrumbs(scene, player.x, player.y, heldDef.crumbColor)
-        return
-      }
-      const eaten = state.eatFromSlot(state.selectedInventorySlot, scene.registry)
-      if (eaten && eaten.crumbColor != null) {
-        spawnCrumbs(scene, player.x, player.y, eaten.crumbColor)
-      }
+      eatSelected()
       return
     }
 
-    const wp = scene.cameras.main.getWorldPoint(p.x, p.y)
+    const wp = camera.getWorldPoint(p.x, p.y)
     for (const intercept of clickInterceptors) {
       if (intercept(wp.x, wp.y, p)) return
     }
-    const action = resolveAction(walkableCtx, wp.x, wp.y, false)
-    dispatchClick(walkableCtx, interiorHandlers, action, wp.x, wp.y)
+    const action = resolveAction(ctx, wp.x, wp.y, false)
+    dispatchClick(handlers, action, wp.x, wp.y)
   })
 
-  // ---- input ----
-  const wasd = scene.input.keyboard!.addKeys('W,A,S,D') as Record<string, Phaser.Input.Keyboard.Key>
-  const arrows = scene.input.keyboard!.createCursorKeys()
-  const eKey = scene.input.keyboard!.addKey('E')
-  const rKey = scene.input.keyboard!.addKey('R')
+  const keyboard = scene.input.keyboard!
+  const wasd = keyboard.addKeys('W,A,S,D') as Record<string, Phaser.Input.Keyboard.Key>
+  const arrows = keyboard.createCursorKeys()
+  const eKey = keyboard.addKey('E')
+  const rKey = keyboard.addKey('R')
 
-  // ---- floor item sprites — one per live item, sharing index with state ----
-  // We keep a parallel sprite array indexed alongside liveItems. When a state
-  // entry is picked up, we splice both arrays at the same index.
-  const floorSprites: (Phaser.GameObjects.Sprite | null)[] = []
-  for (const item of liveItems) {
-    const ix = Math.round(floorLeft + floorW * item.x)
-    const iy = Math.round(floorTop + floorH * item.y)
-    const def = ITEMS[item.type]
-    const sprite = scene.add.sprite(ix, iy, def.sprite)
-      .setScale(def.scale * ITEM_SCALE_MULT)
-      .setDepth(800)
-    outlineIcon(sprite, COLORS.white)
-    sprite.setData('baseY', iy)
-    sprite.setData('bobPhase', iy * 0.7)
-    sprite.setData('pickupAt', 0)
-    sprite.setData('settled', true)
-    floorSprites.push(sprite)
-  }
-
-  // ---- crate pointerdown + hover for every spawned crate ----
-  let crateHovered = false
-  const attachCrateHandlers = (sprite: Phaser.GameObjects.Sprite) => {
-    sprite.on('pointerdown', (p: Phaser.Input.Pointer) => {
-      if (!p.leftButtonDown()) return
-      const wp = scene.cameras.main.getWorldPoint(p.x, p.y)
-      const action = resolveAction(walkableCtx, wp.x, wp.y, false)
-      if (!action) return
-      dispatchClick(walkableCtx, interiorHandlers, action, wp.x, wp.y)
-    })
-    sprite.on('pointerover', () => { crateHovered = true })
-    sprite.on('pointerout', () => { crateHovered = false; grabHover.active = false })
-  }
-  for (const s of interiorCrateSprites) { if (s) attachCrateHandlers(s) }
-
-  // ---- floating "E" prompt above the crate when player is in range ----
-  let ePrompt: Phaser.GameObjects.Container | null = null
   {
     const E_SIZE = 20
     const shadow = scene.add.bitmapText(1.5, 1.5, 'main', 'E', E_SIZE).setOrigin(0.5, 1)
@@ -778,10 +681,18 @@ export function buildWalkableInterior(
     ePrompt = scene.add.container(0, 0, [shadow, main]).setDepth(100000).setVisible(false)
   }
 
-  const interiorDamagePlayer = (amount: number): boolean => {
-    if (state.gameTime < invulnerableUntil) return false
-    state.changeHealth(-amount, scene.registry)
-    invulnerableUntil = state.gameTime + IFRAME_MS
+  if (bandits) {
+    attachBanditPresence(scene, bandits, {
+      playerPos: () => ({ x: player.x, y: player.y }),
+      clickInterceptors,
+      ePromptScanners,
+      eKeyInterceptors,
+    })
+  }
+
+  let blinkEvent: Phaser.Time.TimerEvent | null = null
+  const hurtBlink = () => {
+    if (blinkEvent) blinkEvent.remove(false)
     player.setTexture('player_hurt')
     player.setVisible(false)
     const event = scene.time.addEvent({
@@ -790,65 +701,23 @@ export function buildWalkableInterior(
       callback: () => {
         if (event.repeatCount === 0) {
           player.setVisible(true)
-          player.setTexture('player')
+          player.setTexture(playerTexture(getLocalPlayer()))
+          blinkEvent = null
         } else {
           player.setVisible(!player.visible)
         }
       },
     })
-    return true
+    blinkEvent = event
   }
 
-  const interiorCollidesAt = (px: number, py: number): boolean => {
-    if (px < floorLeft || px > floorRight || py < floorTop || py > floorBottom) return true
-    for (const o of solidObstacles) {
-      if (px >= o.minX && px <= o.maxX && py >= o.minY && py <= o.maxY) return true
-    }
-    for (let ci = 0; ci < interiorCrateBodies.length; ci++) {
-      const cb = interiorCrateBodies[ci]
-      const cs = interiorCrateSprites[ci]
-      if (!cb || !cs) continue
-      const hw = cs.displayWidth / 2
-      const hh = cs.displayHeight / 2
-      if (px >= cb.position.x - hw && px <= cb.position.x + hw && py >= cb.position.y - hh && py <= cb.position.y + hh) return true
-    }
-    return false
-  }
-
-  const interiorFireHostile = (bx: number, by: number, dirX: number, dirY: number): void => {
-    const angle = Math.atan2(dirY, dirX) + (gun.nextSpread() - 0.5) * BANDIT_SPREAD
-    gun.spawnHostile(scene, bx, by, angle)
-  }
-
-  const interiorGetPlayerBullets = (): Array<{ x: number; y: number; vx: number; vy: number }> => {
-    return gun.bullets.filter(b => !b.fromBandit).map(b => ({ x: b.x, y: b.y, vx: b.vx, vy: b.vy }))
-  }
-
-  const interiorDropItem = (x: number, y: number, type: ItemType, count: number): void => {
-    liveItems.push({ x: (x - floorLeft) / floorW, y: (y - floorTop) / floorH, type, count })
-    floorSprites.push(spawnDroppedInteriorSprite(scene, x, y, type, ITEM_SCALE_MULT))
-  }
-
-  const spawnCarriedVisual = (): void => {
-    if (carriedBanditSprite) carriedBanditSprite.destroy()
-    if (carriedManacleSprite) carriedManacleSprite.destroy()
-    carriedBanditSprite = scene.add.sprite(player.x, player.y - 16, 'player').setScale(PLAYER_SCALE).setDepth(901)
-    outlineIcon(carriedBanditSprite, COLORS.black)
-    carriedManacleSprite = outlineIcon(
-      scene.add.sprite(player.x, player.y - 16 + CARRIED_MANACLE_DY, 'item_manacles').setScale(2).setDepth(902),
-      COLORS.worldBg,
-    )
-  }
-
-  const destroyCarriedVisual = (): void => {
-    if (carriedBanditSprite) { carriedBanditSprite.destroy(); carriedBanditSprite = null }
-    if (carriedManacleSprite) { carriedManacleSprite.destroy(); carriedManacleSprite = null }
-  }
-
-  // ---- update loop ----
   const update = (dt: number) => {
-    const owSpeed = (state.playerSpeedOverride ?? PLAYER_BASE_SPEED) + 60
-    const step = (owSpeed * dt) / 1000
+    remotePlayers.sync()
+    const self = getLocalPlayer()
+    here.x = player.x
+    here.y = player.y
+    self.interior = here
+    const step = ((self.moveSpeed() + INTERIOR_SPEED_BONUS) * dt) / 1000
     let dx = 0
     let dy = 0
     if (wasd.A.isDown || arrows.left!.isDown) dx -= 1
@@ -856,62 +725,23 @@ export function buildWalkableInterior(
     if (wasd.W.isDown || arrows.up!.isDown) dy -= 1
     if (wasd.S.isDown || arrows.down!.isDown) dy += 1
     if (dx !== 0 && dy !== 0) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2 }
-    const leash = rope.dampenLeash(player.x, player.y, dx, dy)
+    const leash = dampenLeash(LOCAL_PEER_ID, room.stateKey, player.x, player.y, dx, dy)
     dx = leash.dx
     dy = leash.dy
+    self.moveDirX = dx
+    self.moveDirY = dy
 
     const minX = floorLeft + PLAYER_HALF
     const maxX = floorRight - PLAYER_HALF
     const minY = floorTop + PLAYER_HALF
     const maxY = floorBottom - PLAYER_HALF
-    // Crate collision: player (center+half) vs crate body (center+half), both
-    // axis-aligned. Uses the body's live position so a shoved crate blocks from
-    // its new spot.
     const crateBlocks = (px: number, py: number): boolean => {
-      for (let ci = 0; ci < interiorCrateBodies.length; ci++) {
-        const cb = interiorCrateBodies[ci]
-        if (!cb) continue
-        const cs = interiorCrateSprites[ci]
-        if (!cs) continue
-        const hw = cs.displayWidth / 2
-        const hh = cs.displayHeight / 2
-        const bx = cb.position.x
-        const by = cb.position.y
-        if (px + PLAYER_HALF > bx - hw && px - PLAYER_HALF < bx + hw
-          && py + PLAYER_HALF > by - hh && py - PLAYER_HALF < by + hh) return true
-      }
-      for (const o of solidObstacles) {
+      if (crates.blocks(px, py, PLAYER_HALF)) return true
+      for (const o of room.solids) {
         if (px + PLAYER_HALF > o.minX && px - PLAYER_HALF < o.maxX
           && py + PLAYER_HALF > o.minY && py - PLAYER_HALF < o.maxY) return true
       }
       return false
-    }
-
-    // Push: if the next position would enter the crate, shove its Matter body
-    // in the move direction (velocity only — never write the body's position).
-    if (dx !== 0 || dy !== 0) {
-      const npx = player.x + dx * step
-      const npy = player.y + dy * step
-      if (crateBlocks(npx, npy)) {
-        for (let ci = 0; ci < interiorCrateBodies.length; ci++) {
-          const cb = interiorCrateBodies[ci]
-          const cs = interiorCrateSprites[ci]
-          if (!cb || !cs) continue
-          const hw = cs.displayWidth / 2
-          const hh = cs.displayHeight / 2
-          const bx = cb.position.x
-          const by = cb.position.y
-          if (npx + PLAYER_HALF > bx - hw && npx - PLAYER_HALF < bx + hw
-            && npy + PLAYER_HALF > by - hh && npy - PLAYER_HALF < by + hh) {
-            if (cb.isSleeping) { cb.isSleeping = false; (cb as any).sleepCounter = 0 }
-            const cidx = interiorCrateIndices[ci]
-            const sc = state.placedCrates[cidx]
-            const phys = CONTAINER_PHYSICS[sc?.item ?? 'crate'] ?? DEFAULT_CONTAINER_PHYSICS
-            const f = phys.pushForce * cb.mass
-            scene.matter.body.applyForce(cb, cb.position, { x: dx * f, y: dy * f })
-          }
-        }
-      }
     }
 
     const oldPX = player.x
@@ -920,42 +750,32 @@ export function buildWalkableInterior(
     if (!crateBlocks(tryX, player.y)) player.x = tryX
     const tryY = Phaser.Math.Clamp(player.y + dy * step, minY, maxY)
     if (!crateBlocks(player.x, tryY)) player.y = tryY
-    playerVX = (player.x - oldPX) / (dt / 1000 || 1)
-    playerVY = (player.y - oldPY) / (dt / 1000 || 1)
+    self.vx = (player.x - oldPX) / (dt / 1000 || 1)
+    self.vy = (player.y - oldPY) / (dt / 1000 || 1)
 
-    if (carriedBanditSprite) {
-      carriedBanditSprite.x = player.x
-      carriedBanditSprite.y = player.y - 16
-    }
-    if (carriedManacleSprite) {
-      carriedManacleSprite.x = player.x
-      carriedManacleSprite.y = player.y - 16 + CARRIED_MANACLE_DY
-    }
+    player.setDepth(player.y + PLAYER_DEPTH_DY * INTERIOR_SCALE)
+    carriedView.sync(player.x, player.y, player.depth)
 
-    // ---- E prompt above crate when player is in range ----
     if (ePrompt) {
       let nearestX = 0
       let nearestY = 0
       let nearestTopOffset = 0
-      let nearestDistSq = 80 * 80
+      let nearestDistSq = INTERACT_RANGE * INTERACT_RANGE
       let found = false
-      for (let ci = 0; ci < interiorCrateBodies.length; ci++) {
-        const cb = interiorCrateBodies[ci]
-        const cs = interiorCrateSprites[ci]
-        if (!cb || !cs) continue
+      for (const { body: cb, h: crateH } of crates.all()) {
         const ddx = player.x - cb.position.x
         const ddy = player.y - cb.position.y
         const dSq = ddx * ddx + ddy * ddy
         if (dSq <= nearestDistSq) {
           nearestX = cb.position.x
           nearestY = cb.position.y
-          nearestTopOffset = cs.displayHeight / 2
+          nearestTopOffset = crateH / 2
           nearestDistSq = dSq
           found = true
         }
       }
-      for (let ni = 0; ni < npcSprites.length; ni++) {
-        const ns = npcSprites[ni].sprite
+      for (const npc of npcs) {
+        const ns = npc.sprite
         const ddx = player.x - ns.x
         const ddy = player.y - ns.y
         const dSq = ddx * ddx + ddy * ddy
@@ -985,103 +805,9 @@ export function buildWalkableInterior(
       }
     }
 
+    if (Phaser.Input.Keyboard.JustDown(rKey)) submitIntent({ kind: 'reload' })
 
-
-    rope.update()
-    gun.tick(dt, { left: floorLeft, right: floorRight, top: floorTop, bottom: floorBottom }, rKey, scene.registry, (b) => {
-      const hitSq = 24 * 24
-      if (b.fromBandit) {
-        const pdx = b.x - player.x
-        const pdy = b.y - player.y
-        if (pdx * pdx + pdy * pdy <= hitSq) {
-          interiorDamagePlayer(BANDIT_BULLET_DAMAGE)
-          return true
-        }
-      } else {
-        if (bulletHitTest && bulletHitTest(b)) return true
-      }
-      for (let ci = 0; ci < interiorCrateBodies.length; ci++) {
-        const cb = interiorCrateBodies[ci]
-        const cs = interiorCrateSprites[ci]
-        if (!cb || !cs) continue
-        const hw = cs.displayWidth / 2
-        const hh = cs.displayHeight / 2
-        const cx = cb.position.x
-        const cy = cb.position.y
-        if (b.x >= cx - hw && b.x <= cx + hw && b.y >= cy - hh && b.y <= cy + hh) {
-          return true
-        }
-      }
-      return false
-    })
-
-    // pickup items — walk through liveItems in reverse so splice indexing
-    // stays safe within the loop.
-    const pickSq = PICKUP_RADIUS * PICKUP_RADIUS
-    const attractSq = PICKUP_ATTRACT_RADIUS * PICKUP_ATTRACT_RADIUS
-    const now = state.gameTime
-    for (let i = liveItems.length - 1; i >= 0; i--) {
-      const it = liveItems[i]
-      const sprite = floorSprites[i]
-      if (!sprite) continue
-      if (now < (sprite.getData('pickupAt') as number ?? 0)) continue
-      const ddx = player.x - sprite.x
-      const ddy = player.y - sprite.y
-      const distSq = ddx * ddx + ddy * ddy
-      if (distSq > attractSq) {
-        sprite.setData('attracting', false)
-        continue
-      }
-      if (distSq > pickSq) {
-        if (state.roomFor(it) <= 0) {
-          sprite.setData('attracting', false)
-          continue
-        }
-        sprite.setData('attracting', true)
-        sprite.x += ddx * PICKUP_ATTRACT_EASE
-        sprite.y += ddy * PICKUP_ATTRACT_EASE
-        continue
-      }
-      const added = state.inventoryAddAnywhere({ type: it.type, count: it.count })
-      if (added > 0) {
-        sprite.destroy()
-        liveItems.splice(i, 1)
-        floorSprites.splice(i, 1)
-        scene.registry.events.emit('inventory-changed')
-        scene.registry.events.emit('item-picked-up', { type: it.type, count: added })
-      }
-    }
-
-    for (let ci = 0; ci < interiorCrateBodies.length; ci++) {
-      const ccb = interiorCrateBodies[ci]
-      const ccs = interiorCrateSprites[ci]
-      if (!ccb || !ccs) continue
-      const chw = ccs.displayWidth / 2
-      const chh = ccs.displayHeight / 2
-      const v = ccb.velocity
-      const bx = ccb.position.x
-      const by = ccb.position.y
-      let nvx = v.x
-      let nvy = v.y
-      if (bx - chw <= floorLeft && nvx < 0) nvx = 0
-      if (bx + chw >= floorRight && nvx > 0) nvx = 0
-      if (by - chh <= floorTop && nvy < 0) nvy = 0
-      if (by + chh >= floorBottom && nvy > 0) nvy = 0
-      if (nvx !== v.x || nvy !== v.y) {
-        scene.matter.body.setVelocity(ccb, { x: nvx, y: nvy })
-      }
-    }
-
-    if (crateHovered) {
-      let hoverActive = false
-      for (const cb of interiorCrateBodies) {
-        if (!cb) continue
-        const ddx = player.x - cb.position.x
-        const ddy = player.y - cb.position.y
-        if (ddx * ddx + ddy * ddy <= 80 * 80) { hoverActive = true; break }
-      }
-      grabHover.active = hoverActive
-    }
+    if (crateHovered) grabHover.active = crates.nearest(player.x, player.y, CRATE_RANGE) !== null
 
     if (Phaser.Input.Keyboard.JustDown(eKey)) {
       const ui = scene.scene.get('UI') as UI
@@ -1092,30 +818,20 @@ export function buildWalkableInterior(
       } else if (ui.isUpperInventoryOpen()) {
         scene.registry.events.emit('toggle-inventory')
       } else {
-        let nearestIdx = -1
-        let nearestDistSq = 80 * 80
-        for (let ci = 0; ci < interiorCrateBodies.length; ci++) {
-          const cb = interiorCrateBodies[ci]
-          if (!cb) continue
-          const ddx = player.x - cb.position.x
-          const ddy = player.y - cb.position.y
-          const dSq = ddx * ddx + ddy * ddy
-          if (dSq <= nearestDistSq) { nearestIdx = ci; nearestDistSq = dSq }
-        }
-        if (nearestIdx >= 0) {
-          scene.registry.events.emit('open-crate', interiorCrateIndices[nearestIdx])
+        const nearestCrateId = crates.nearest(player.x, player.y, CRATE_RANGE)
+        if (nearestCrateId !== null) {
+          scene.registry.events.emit('open-crate', nearestCrateId)
         } else {
-          let nearestNpc = -1
-          let nearestNpcDistSq = 80 * 80
-          for (let ni = 0; ni < npcSprites.length; ni++) {
-            const ns = npcSprites[ni].sprite
-            const ddx = player.x - ns.x
-            const ddy = player.y - ns.y
+          let nearestNpc: { id: string } | null = null
+          let nearestNpcDistSq = INTERACT_RANGE * INTERACT_RANGE
+          for (const npc of npcs) {
+            const ddx = player.x - npc.sprite.x
+            const ddy = player.y - npc.sprite.y
             const dSq = ddx * ddx + ddy * ddy
-            if (dSq <= nearestNpcDistSq) { nearestNpc = ni; nearestNpcDistSq = dSq }
+            if (dSq <= nearestNpcDistSq) { nearestNpc = npc; nearestNpcDistSq = dSq }
           }
-          if (nearestNpc >= 0) {
-            npcSprites[nearestNpc].onInteract()
+          if (nearestNpc) {
+            opts.npcInteractions[nearestNpc.id]?.()
           } else {
             let handled = false
             for (const intercept of eKeyInterceptors) {
@@ -1127,102 +843,44 @@ export function buildWalkableInterior(
       }
     }
 
-    {
-      const ui = scene.scene.get('UI') as UI
-      if (ui.isCrateOpen()) {
-        const bodyPos = ui.openCratePos()
-        let tooFar = true
-        if (bodyPos) {
-          const ddx = player.x - bodyPos.x
-          const ddy = player.y - bodyPos.y
-          if (ddx * ddx + ddy * ddy <= 80 * 80) tooFar = false
-        }
-        if (tooFar) {
-          for (const cb of interiorCrateBodies) {
-            if (!cb) continue
-            const ddx = player.x - cb.position.x
-            const ddy = player.y - cb.position.y
-            if (ddx * ddx + ddy * ddy <= 80 * 80) { tooFar = false; break }
-          }
-        }
-        if (tooFar) ui.closeCrate()
-      }
-    }
-
-    // Sync crate sprite to its body (body is the mover; sprite follows).
-    for (let ci = 0; ci < interiorCrateSprites.length; ci++) {
-      const cs = interiorCrateSprites[ci]
-      const cb = interiorCrateBodies[ci]
-      if (cs && cb) {
-        cs.x = cb.position.x
-        cs.y = cb.position.y
-        cs.setDepth(cb.position.y)
-        const sc = state.placedCrates[interiorCrateIndices[ci]]
-        if (sc) { sc.x = cb.position.x; sc.y = cb.position.y }
-      }
-    }
-
-    const bobNow = state.gameTime
-    for (const s of floorSprites) {
-      if (!s || !s.getData('settled') || s.getData('attracting')) continue
-      const baseY = s.getData('baseY') as number
-      const phase = s.getData('bobPhase') as number
-      if (phase == null) continue
-      s.y = baseY + Math.sin(bobNow * DROP_BOB_SPEED + phase) * DROP_BOB_AMP
-    }
-
-    const exiting = Math.abs(player.x - doorCX) <= doorHalfW && Math.abs(player.y - doorCY) <= doorHalfLen
-    if (exiting) {
-      exitFn()
-    }
+    const exiting = Math.abs(player.x - room.door.cx) <= room.door.halfW && Math.abs(player.y - room.door.cy) <= room.door.halfLen
+    if (exiting) opts.onExit()
   }
 
-  // ---- cleanup ----
-  // Sprites still in floorSprites belong to items the player didn't pick up.
-  // They get destroyed when the scene shuts down; state.walkableInteriors
-  // keeps the corresponding entries so they re-spawn next visit.
-  const onCleanup = () => {
-    if (scene.cameras && scene.cameras.main) {
-      scene.cameras.main.stopFollow()
-      scene.cameras.main.setBounds(0, 0, screenW, screenH)
-      scene.cameras.main.scrollX = 0
-      scene.cameras.main.scrollY = 0
-    }
+  const detach = () => {
+    const self = getLocalPlayer()
+    self.interior = null
+    self.moveDirX = 0
+    self.moveDirY = 0
+    if (blinkEvent) { blinkEvent.remove(false); blinkEvent = null }
+    camera.stopFollow()
+    camera.setVisible(false)
+    rope.setPlayer(null)
+    for (const k of [wasd.W, wasd.A, wasd.S, wasd.D, arrows.up!, arrows.down!, arrows.left!, arrows.right!, arrows.space!, arrows.shift!, eKey, rKey]) keyboard.removeKey(k, true)
     player.destroy()
-    if (carriedBanditSprite) carriedBanditSprite.destroy()
-    if (carriedManacleSprite) carriedManacleSprite.destroy()
+    remotePlayers.destroy()
+    carriedView.destroy()
     floor.destroy()
-    gun.destroyAll()
-    if (scene.matter && scene.matter.world) rope.clearAll()
-    const intScene = scene.scene.get('Interior') as any
-    if (intScene) intScene.walkableCtx = null
-    delete (scene as any).getCrateBody
-    for (const s of interiorCrateSprites) { if (s) s.destroy() }
-    if (scene.matter && scene.matter.world) {
-      for (const b of interiorCrateBodies) { if (b) scene.matter.world.remove(b) }
-    }
+    ePrompt?.destroy()
     grabHover.active = false
-    for (const s of floorSprites) { if (s) s.destroy() }
   }
 
   return {
+    ctx,
+    camera,
     update,
-    onCleanup,
-    floorBounds: { left: floorLeft, top: floorTop, right: floorRight, bottom: floorBottom, w: floorW, h: floorH },
-    getPlayer: () => ({ x: player.x, y: player.y, vx: playerVX, vy: playerVY }),
-    collidesAt: interiorCollidesAt,
-    fireHostile: interiorFireHostile,
-    getPlayerBullets: interiorGetPlayerBullets,
-    damagePlayer: interiorDamagePlayer,
-    gun,
-    solidObstacles,
-    player,
-    dropItem: interiorDropItem,
-    clickInterceptors,
-    spawnCarriedVisual,
-    destroyCarriedVisual,
-    setBulletHitTest: (fn) => { bulletHitTest = fn },
-    ePromptScanners,
-    eKeyInterceptors,
+    hurtBlink,
+    onCratePointerDown: (p) => {
+      if (!p.leftButtonDown()) return
+      const wp = camera.getWorldPoint(p.x, p.y)
+      const action = resolveAction(ctx, wp.x, wp.y, false)
+      if (!action) return
+      dispatchClick(handlers, action, wp.x, wp.y)
+    },
+    setCrateHovered: (hovered) => {
+      crateHovered = hovered
+      if (!hovered) grabHover.active = false
+    },
+    detach,
   }
 }

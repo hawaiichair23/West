@@ -24,6 +24,7 @@ export interface SmeltingConfig {
   burnMs: (fuelType: string) => number | undefined
   isFuel: (type: string) => boolean
   cycleDurationMs: number
+  inputLabel: string
 }
 
 export function ensureSmelt(plot: PlotState): SmeltingState {
@@ -57,7 +58,7 @@ function chooseOutputSlot(outputs: (ItemStack | null)[], outType: ItemType, roll
   return firstEmpty
 }
 
-export function tickSmeltingPlot(plot: PlotState, plotIndex: number, now: number, cfg: SmeltingConfig): void {
+export function tickSmeltingPlot(plot: PlotState, now: number, cfg: SmeltingConfig): void {
   const s = ensureSmelt(plot)
   const fuel = s.fuel
   const input = s.input
@@ -82,7 +83,7 @@ export function tickSmeltingPlot(plot: PlotState, plotIndex: number, now: number
       const outType = cfg.recipes[currentInput.type]
       if (outType) {
         const cap = getPlotSlotCap(plot, outType)
-        const rng = makeRng(state.worldSeed + plotIndex * 7919 + Math.floor(s.cycleEndAt))
+        const rng = makeRng(state.worldSeed + plot.id * 7919 + Math.floor(s.cycleEndAt))
         const r = rng()
         const rolledRarity: Rarity | undefined = ITEMS[outType].noRarity
           ? undefined

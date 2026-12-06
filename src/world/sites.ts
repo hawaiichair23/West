@@ -21,13 +21,7 @@
 
 import type { WorldStructureType } from './structures'
 import type { ItemType } from '../items/types'
-import type { DecorType } from './decor'
 
-// One building within a template, positioned relative to the site origin.
-// `sprite` and `walkable` are INDEPENDENT: any sprite can be an enterable
-// building or a sealed decor shell. Walkable buildings route to the interior
-// system and carry their own loot; decor buildings are just sprite+collision
-// (the empty husks that make a ghost town read as mostly-dead).
 export interface SiteBuilding {
   type: WorldStructureType
   dx: number
@@ -35,7 +29,6 @@ export interface SiteBuilding {
   walkable: boolean
   flipX?: boolean
   tint?: number
-  loot?: { x: number; y: number; type: ItemType; count?: number }[]
 }
 
 export interface SiteTemplate {
@@ -44,18 +37,11 @@ export interface SiteTemplate {
   buildings: SiteBuilding[]
   decor?: { dx: number; dy: number; sprite: string; scale: number; depth?: number }[]
   deadTravelers?: { dx: number; dy: number; header: string; text: string; sprite: string }[]
-  // Solid decor placed relative to the site origin. Unlike `decor` (pure visual,
-  // walk-through), each entry gets a collider from its DECOR catalog hitbox via
-  // the shared placeNonEnterable path. Sprite/scale/hitbox resolve from DECOR and
-  // ITEMS, so an entry only names a type and position.
-  solidDecor?: { dx: number; dy: number; type: DecorType }[]
+  containers?: { dx: number; dy: number; type: ItemType }[]
   // Wells placed relative to the site origin. A working well (dry omitted/false)
   // produces water and is walk-up enterable; a dry well is decor + collision.
   wells?: { dx: number; dy: number; dry?: boolean }[]
   posts?: { dx: number; dy: number; species: 'post' | 'cedar_post' | 'iron_post' }[]
-  // Buyable building plots placed relative to the site origin. Each becomes a
-  // real plot (same as the starter farm) the player can build on. Pure data —
-  // instantiation creates them via the shared createPlotAt path.
   plots?: { dx: number; dy: number }[]
   path?: { startDy: number; endDy: number; width: number }
   tintTypes?: WorldStructureType[]
@@ -69,17 +55,13 @@ export interface SiteTemplate {
   scatterGrass?: { count: number; radius: number; dy?: number }
 }
 
-// A placed site: which template, and where its origin sits in the world.
 export interface PlacedSite {
   templateId: string
   x: number
   y: number
+  banditFree?: boolean
 }
 
-// ---- catalog ----
-// Today: just the lone abandoned house (one walkable building, no loot — the
-// scattered frontier houses are empty husks, unlike the authored hemp house
-// in town). Ghost-town and camp templates get added here later.
 export const SITE_TEMPLATES: Record<string, SiteTemplate> = {
   downed_caravan: {
     id: 'downed_caravan',
@@ -100,7 +82,7 @@ export const SITE_TEMPLATES: Record<string, SiteTemplate> = {
     name: 'Abandoned House',
     tintTypes: ['abandoned_house'],
     buildings: [
-      { type: 'abandoned_house', dx: 0, dy: 0, walkable: true, loot: [] },
+      { type: 'abandoned_house', dx: 0, dy: 0, walkable: true },
     ],
   },
   settlement_small: {
@@ -108,12 +90,12 @@ export const SITE_TEMPLATES: Record<string, SiteTemplate> = {
     name: 'Small Settlement',
     tintTypes: ['abandoned_house', 'long_house'],
     buildings: [
-      { type: 'house_roof',      dx: 150, dy: -10, walkable: false, loot: [] },
-      { type: 'abandoned_house', dx: -102, dy: -95, walkable: true, loot: [] },
-      { type: 'abandoned_house', dx:  72, dy: -65, walkable: true, loot: [] },
-      { type: 'long_house',      dx: -72, dy:  63, walkable: true, loot: [] },
-      { type: 'long_house',      dx:  63, dy:  63, walkable: true, flipX: true, loot: [] },
-      { type: 'church_bell_back', dx:   0, dy: 200, walkable: true, loot: [] },
+      { type: 'house_roof',      dx: 150, dy: -10, walkable: false },
+      { type: 'abandoned_house', dx: -102, dy: -95, walkable: true },
+      { type: 'abandoned_house', dx:  72, dy: -65, walkable: true },
+      { type: 'long_house',      dx: -72, dy:  63, walkable: true },
+      { type: 'long_house',      dx:  63, dy:  63, walkable: true, flipX: true },
+      { type: 'church_bell_back', dx:   0, dy: 200, walkable: true },
     ],
     // Small graveyard behind (south of) the church at dy 200. A 5x3 grid of
     // tiny wooden crosses, spread wide — pure decor, no collision. Low fixed
@@ -177,12 +159,12 @@ export const SITE_TEMPLATES: Record<string, SiteTemplate> = {
     name: 'Small Settlement',
     tintTypes: ['abandoned_house', 'long_house'],
     buildings: [
-      { type: 'church_bell', dx:   0, dy: -200, walkable: true, loot: [] },
-      { type: 'house_roof',      dx: 150, dy:  10, walkable: false, loot: [] },
-      { type: 'long_house',      dx: -72, dy:  -63, walkable: true, loot: [] },
-      { type: 'long_house',      dx:  63, dy:  -63, walkable: true, flipX: true, loot: [] },
-      { type: 'abandoned_house', dx: -72, dy:   70, walkable: true, loot: [] },
-      { type: 'house_roof', dx:  72, dy:   70, walkable: false, loot: [] },
+      { type: 'church_bell', dx:   0, dy: -200, walkable: true },
+      { type: 'house_roof',      dx: 150, dy:  10, walkable: false },
+      { type: 'long_house',      dx: -72, dy:  -63, walkable: true },
+      { type: 'long_house',      dx:  63, dy:  -63, walkable: true, flipX: true },
+      { type: 'abandoned_house', dx: -72, dy:   70, walkable: true },
+      { type: 'house_roof', dx:  72, dy:   70, walkable: false },
     ],
     decor: [
       { dx: -73, dy: -151, sprite: 'bush', scale: 2 },
@@ -195,7 +177,7 @@ export const SITE_TEMPLATES: Record<string, SiteTemplate> = {
       { dx: -61, dy: 159, sprite: 'bush', scale: 2 },
       { dx: 164, dy: -96, sprite: 'bush', scale: 2 },
     ],
-    solidDecor: [
+    containers: [
       { dx: 121, dy: 16, type: 'barrel' },
     ],
     side: 'north',

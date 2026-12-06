@@ -3,7 +3,7 @@ import type { DialogueGraph } from './types'
 const SPEAKER = 'Miner'
 
 export const miner: DialogueGraph = {
-  startNode: (ctx) => ctx.state.flags.has('miner_intro_done') ? 'options_after' : 'greet',
+  startNode: (ctx) => ctx.player.flags.has('miner_intro_done') ? 'options_after' : 'greet',
   nodes: {
     greet: {
       speaker: SPEAKER,
@@ -46,7 +46,7 @@ export const miner: DialogueGraph = {
     out_here: {
       speaker: SPEAKER,
       text: `I got ran out of town, ended up here. I reckon I'll sell my ores, and the salt from here too, once I've got the money for some oxen.`,
-      onEnter: (ctx) => { ctx.state.flags.add('miner_intro_done') },
+      onEnter: (ctx) => { ctx.player.flags.add('miner_intro_done') },
       options: [
         { label: `What else is in Fort Worth?`, goto: 'fw_details' },
         { label: `How can I get a horse?`, goto: 'accepted' },
@@ -69,7 +69,7 @@ export const miner: DialogueGraph = {
       options: [
         {
           label: 'Yes.',
-          effect: (ctx) => { ctx.state.flags.add('miner_horse_offer_accepted') },
+          effect: (ctx) => { ctx.player.flags.add('miner_horse_offer_accepted') },
           goto: 'accepted',
         },
         { label: 'No.', goto: 'declined' },

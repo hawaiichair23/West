@@ -1,8 +1,8 @@
 import { pointToPolylineDist } from './geometry'
 import { state } from '../game/state'
-import { pushPlotState } from './plotFactory'
+import { pushPlotState } from './plots'
 import { PLOT_COLS, PLOT_ROWS, PLOT_SPACING } from './plotConstants'
-import type { WorldSettings } from '../game/worldSettings'
+import { resolveSettings, type WorldSettings } from '../game/worldSettings'
 
 export type DecorType = 'cow_skull' | 'pebbles' | 'grass'
 
@@ -63,16 +63,67 @@ export interface WorldLayout {
   rocks: RockFormation[]
 }
 
-// Mulberry32 — small deterministic seeded RNG.
-export function makeRng(seed: number) {
-  let s = seed >>> 0
-  return () => {
-    s = (s + 0x6D2B79F5) >>> 0
-    let t = s
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+const UINT32_RANGE = 4294967296
+const CELL_HASH_X = 374761393
+const CELL_HASH_Y = 668265263
+const CELL_HASH_MIX = 1274126177
+const NOISE_LAYERS = [
+  { scale: 1, weight: 0.57, offsetX: 0, offsetY: 0 },
+  { scale: 0.5, weight: 0.29, offsetX: 9133, offsetY: 4271 },
+  { scale: 0.25, weight: 0.14, offsetX: 1777, offsetY: 8923 },
+] as const
+
+export function rngAt(seed: number, index: number): number {
+  let t = ((seed >>> 0) + Math.imul(index + 1, 0x6D2B79F5)) >>> 0
+  t = Math.imul(t ^ (t >>> 15), t | 1)
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+  return ((t ^ (t >>> 14)) >>> 0) / UINT32_RANGE
+}
+
+export function cellHash(seed: number, cx: number, cy: number): number {
+  const h = (Math.imul(cx | 0, CELL_HASH_X) ^ Math.imul(cy | 0, CELL_HASH_Y) ^ seed) >>> 0
+  return Math.imul(h ^ (h >>> 13), CELL_HASH_MIX) >>> 0
+}
+
+export function cellUnit(seed: number, cx: number, cy: number): number {
+  return cellHash(seed, cx, cy) / UINT32_RANGE
+}
+
+export function valueNoise(seed: number, x: number, y: number, cell: number): number {
+  const fx = x / cell
+  const fy = y / cell
+  const x0 = Math.floor(fx)
+  const y0 = Math.floor(fy)
+  const sx = fx - x0
+  const sy = fy - y0
+  const n00 = cellUnit(seed, x0, y0)
+  const n10 = cellUnit(seed, x0 + 1, y0)
+  const n01 = cellUnit(seed, x0, y0 + 1)
+  const n11 = cellUnit(seed, x0 + 1, y0 + 1)
+  const top = n00 + (n10 - n00) * sx
+  const bottom = n01 + (n11 - n01) * sx
+  return top + (bottom - top) * sy
+}
+
+export function pickWeighted<T extends { weight: number }>(table: readonly T[], roll: number): T {
+  const total = table.reduce((s, e) => s + e.weight, 0)
+  let t = roll * total
+  for (const e of table) {
+    t -= e.weight
+    if (t <= 0) return e
   }
+  return table[table.length - 1]
+}
+
+export function layeredNoise(seed: number, x: number, y: number, cell: number): number {
+  let n = 0
+  for (const l of NOISE_LAYERS) n += valueNoise(seed, x + l.offsetX, y + l.offsetY, cell * l.scale) * l.weight
+  return n
+}
+
+export function makeRng(seed: number) {
+  let i = 0
+  return () => rngAt(seed, i++)
 }
 
 export interface GenOpts {
@@ -117,13 +168,7 @@ const COIN_REWARD_TABLE: { amount: number; weight: number }[] = [
 ]
 
 function pickReward(rng: () => number): number {
-  const total = COIN_REWARD_TABLE.reduce((s, e) => s + e.weight, 0)
-  let r = rng() * total
-  for (const e of COIN_REWARD_TABLE) {
-    r -= e.weight
-    if (r <= 0) return e.amount
-  }
-  return COIN_REWARD_TABLE[0].amount
+  return pickWeighted(COIN_REWARD_TABLE, rng()).amount
 }
 
 // Buried gem frequency, independent of coins. Weighted common→rare.
@@ -132,11 +177,8 @@ const BURIED_GEM_DENSITY = 0.00002375
 const BURIED_LOCKBOX_DENSITY = 0.0000045
 // Chance a buried lockbox is GOLD vs silver. Gold is the rarer, bigger prize.
 const LOCKBOX_GOLD_CHANCE = 0.25
-// Tool pools inlined here (not imported from lootTables) to avoid a circular
-// import — gen.ts is upstream of lootTables.ts. Kept in sync with that file.
 const SILVER_LOCKBOX_POOL: string[] = ['double_jack', 'paul_bunyan']
-const GOLD_LOCKBOX_POOL: string[] = ['toledo_pick', 'wild_bill', 'damascus_pick', 'greedy']
-// Same fall-through rule as lootTables.rollLockboxContents.
+const GOLD_LOCKBOX_POOL: string[] = ['toledo_pick', 'wild_bill', 'damascus_pick', 'greedy', 'widower']
 const GOLD_PRIMARY_CHANCE = 0.7
 // Per-slot chance a tool slot in a lockbox rolls empty. Slots 0 and 1 use
 // LOCKBOX_SLOT_EMPTY_CHANCE (generous — most boxes give two tools). Slot 2 uses
@@ -231,18 +273,8 @@ const GOLD_SIDE_TABLE: LockboxLootEntry[] = [
 ]
 
 function rollLockboxSide(rng: () => number, table: LockboxLootEntry[]): { type: string; count: number } {
-  const total = table.reduce((s, e) => s + e.weight, 0)
-  let t = rng() * total
-  for (const e of table) {
-    t -= e.weight
-    if (t <= 0) {
-      const span = e.max - e.min
-      const count = e.min + Math.floor(rng() * (span + 1))
-      return { type: e.type, count }
-    }
-  }
-  const last = table[table.length - 1]
-  return { type: last.type, count: last.min }
+  const e = pickWeighted(table, rng())
+  return { type: e.type, count: e.min + Math.floor(rng() * (e.max - e.min + 1)) }
 }
 
 // Roll the side-loot array for a lockbox. 9 slots, each rolls independently:
@@ -307,13 +339,7 @@ const GEM_RARITY_TABLE: { type: string; weight: number }[] = [
 ]
 
 function pickGem(rng: () => number): string {
-  const total = GEM_RARITY_TABLE.reduce((s, e) => s + e.weight, 0)
-  let r = rng() * total
-  for (const e of GEM_RARITY_TABLE) {
-    r -= e.weight
-    if (r <= 0) return e.type
-  }
-  return GEM_RARITY_TABLE[0].type
+  return pickWeighted(GEM_RARITY_TABLE, rng()).type
 }
 
 const BURIED_MIN_SPACING = 32
@@ -980,9 +1006,10 @@ export function scatterTrailRockClusters(
   return out
 }
 
-export function populateInitialState(seed: number, _settings: WorldSettings): void {
+export function populateInitialState(seed: number, settings: WorldSettings): void {
   state.resetAll()
   state.worldSeed = seed
+  state.worldSettings = resolveSettings(settings)
 
   const cx = state.worldBounds.minX + state.worldBounds.width / 2
   const cy = state.worldBounds.minY + state.worldBounds.height / 2

@@ -1,4 +1,5 @@
 import Phaser from 'phaser'
+import { hexColor } from './colors'
 
 export const PANEL_TITLE_FONT = 'Polaris'
 export const PANEL_TITLE_SIZE = 16
@@ -19,11 +20,11 @@ export function addPanelTitle(
   }
   const shadow = scene.add.text(PANEL_TITLE_SHADOW_OFFSET, PANEL_TITLE_SHADOW_OFFSET, text, {
     ...style,
-    color: `#${PANEL_TITLE_SHADOW.toString(16).padStart(6, '0')}`,
+    color: hexColor(PANEL_TITLE_SHADOW),
   }).setOrigin(0.5, 0.5).setBlendMode(Phaser.BlendModes.MULTIPLY)
   const main = scene.add.text(0, 0, text, {
     ...style,
-    color: `#${color.toString(16).padStart(6, '0')}`,
+    color: hexColor(color),
   }).setOrigin(0.5, 0.5)
   return scene.add.container(x, y, [shadow, main])
 }

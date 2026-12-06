@@ -1,4 +1,12 @@
 import type { TroughKind } from './troughs'
+import type { EntityId } from '../game/sharedState'
+import { steerAround, steerStep, type Mover } from './sightline'
+import { nearestTarget, type AiTarget } from '../game/aiTargets'
+
+const HONSE_STEER_PROBE = 36
+const HONSE_SLIDE_COMMIT_MS = 600
+const HONSE_PICK_MARGIN = 14
+export const MOUNT_RANGE = 80
 
 export type HonseSpecies = 'honse' | 'bison' | 'longhorn'
 
@@ -12,14 +20,15 @@ export const HONSE_FEED_MIN_GAP = 56
 
 export type HonseMode = 'idle' | 'flee' | 'seek_food' | 'seek_water' | 'charge_orient' | 'charge_dash' | 'charge_recover'
 
-export interface Honse {
-  x: number
-  y: number
-  vx: number
-  vy: number
+export interface Honse extends Mover {
+  id: EntityId
+  slideDirX: number
+  slideDirY: number
+  slideUntil: number
   species: HonseSpecies
   herdId: number
   isLead: boolean
+  belled: boolean
   facingRight: boolean
   facingLockedUntil: number
   homeX: number
@@ -69,8 +78,16 @@ interface HonseTuning {
   idleWalkMinMs: number
   idleWalkMaxMs: number
   herdRadius: number
+  bellFollowRadius: number
+  bellFollowSpeed: number
+  bellFollowDistMul: number
+  herdLeadFollowSpeed: number
+  herdLeadFollowDistMul: number
+  bellLeadSpeedMul: number
   herdCohesion: number
+  bellCohesion: number
   herdSeparation: number
+  herdSeparationMax: number
   avoidRadius: number
   avoidSpeedMin: number
   avoidSpeedMax: number
@@ -109,10 +126,11 @@ interface HonseTraits {
   picksCoat: boolean
   canCharge: boolean
   hasLead: boolean
+  bellable: boolean
 }
 
 const HONSE_DEFAULTS: HonseTuning = {
-  walkSpeed: 75,
+  walkSpeed: 100,
   catchOffsetX: -16,
   catchOffsetY: -5,
   bodyW: 30,
@@ -128,8 +146,16 @@ const HONSE_DEFAULTS: HonseTuning = {
   idleWalkMinMs: 1000,
   idleWalkMaxMs: 3000,
   herdRadius: 220,
+  bellFollowRadius: 600,
+  bellFollowSpeed: 280,
+  bellFollowDistMul: 2,
+  herdLeadFollowSpeed: 120,
+  herdLeadFollowDistMul: 4,
+  bellLeadSpeedMul: 2.5,
   herdCohesion: 14,
+  bellCohesion: 60,
   herdSeparation: 90,
+  herdSeparationMax: 120,
   avoidRadius: 360,
   avoidSpeedMin: 140,
   avoidSpeedMax: 480,
@@ -140,7 +166,7 @@ const HONSE_DEFAULTS: HonseTuning = {
   spookFleeMaxMs: 2400,
   spookEaseMs: 1100,
   spookCooldownMs: 2500,
-  maxHealth: 30,
+  maxHealth: 25,
   ropeTautDist: 70,
   ropePullPerPx: 1.2,
   ropePullMax: 60,
@@ -163,7 +189,8 @@ export const HONSE_TUNING: Record<HonseSpecies, HonseTuning> = {
   honse: HONSE_DEFAULTS,
   bison: {
     ...HONSE_DEFAULTS,
-    walkSpeed: 55,
+    bellCohesion: 150,
+    walkSpeed: 75,
     catchOffsetX: -18,
     catchOffsetY: 0,
     bodyW: 38,
@@ -175,6 +202,7 @@ export const HONSE_TUNING: Record<HonseSpecies, HonseTuning> = {
     herdRadius: 260,
     herdCohesion: 300,
     herdSeparation: 80,
+    herdSeparationMax: 100,
     avoidRadius: 280,
     avoidSpeedMin: 120,
     avoidSpeedMax: 380,
@@ -183,7 +211,7 @@ export const HONSE_TUNING: Record<HonseSpecies, HonseTuning> = {
     spookRadius: 380,
     spookFleeMinMs: 2000,
     spookFleeMaxMs: 3200,
-    maxHealth: 90,
+    maxHealth: 35,
     chargeChance: 0.4,
     chargeOrientMs: 600,
     chargeDashSpeed: 480,
@@ -197,7 +225,8 @@ export const HONSE_TUNING: Record<HonseSpecies, HonseTuning> = {
   },
   longhorn: {
     ...HONSE_DEFAULTS,
-    walkSpeed: 55,
+    bellCohesion: 150,
+    walkSpeed: 75,
     catchOffsetX: -18,
     catchOffsetY: 0,
     bodyW: 38,
@@ -209,6 +238,7 @@ export const HONSE_TUNING: Record<HonseSpecies, HonseTuning> = {
     herdRadius: 260,
     herdCohesion: 300,
     herdSeparation: 80,
+    herdSeparationMax: 100,
     avoidRadius: 280,
     avoidSpeedMin: 120,
     avoidSpeedMax: 380,
@@ -217,7 +247,7 @@ export const HONSE_TUNING: Record<HonseSpecies, HonseTuning> = {
     spookRadius: 380,
     spookFleeMinMs: 2000,
     spookFleeMaxMs: 3200,
-    maxHealth: 90,
+    maxHealth: 35,
     chargeChance: 0.4,
     chargeOrientMs: 600,
     chargeDashSpeed: 480,
@@ -232,9 +262,9 @@ export const HONSE_TUNING: Record<HonseSpecies, HonseTuning> = {
 }
 
 export const HONSE_TRAITS: Record<HonseSpecies, HonseTraits> = {
-  honse:    { tameable: true,  mountable: true,  needsTrough: true,  herds: true, avoidsPlayer: true, picksCoat: true,  canCharge: false, hasLead: false },
-  bison:    { tameable: false, mountable: false, needsTrough: false, herds: true, avoidsPlayer: true, picksCoat: false, canCharge: true,  hasLead: true  },
-  longhorn: { tameable: false, mountable: false, needsTrough: false, herds: true, avoidsPlayer: true, picksCoat: false, canCharge: true,  hasLead: true  },
+  honse:    { tameable: true,  mountable: true,  needsTrough: true,  herds: true, avoidsPlayer: true, picksCoat: true,  canCharge: false, hasLead: false, bellable: true },
+  bison:    { tameable: false, mountable: false, needsTrough: false, herds: true, avoidsPlayer: true, picksCoat: false, canCharge: true,  hasLead: true,  bellable: true },
+  longhorn: { tameable: false, mountable: false, needsTrough: false, herds: true, avoidsPlayer: true, picksCoat: false, canCharge: true,  hasLead: true,  bellable: true },
 }
 
 export const HONSE_MAX_HEALTH = HONSE_TUNING.honse.maxHealth
@@ -278,15 +308,21 @@ function pickHonseSprite(species: HonseSpecies, rng: () => number): { sprite: st
   return { sprite: 'honse', tinted: true }
 }
 
-export function createHonse(x: number, y: number, rng: () => number, gameTime: number, species: HonseSpecies = 'honse', herdId: number = 0, isLead: boolean = true): Honse {
+export function createHonse(id: EntityId, x: number, y: number, rng: () => number, gameTime: number, species: HonseSpecies = 'honse', herdId: number = 0, isLead: boolean = true): Honse {
   const tuning = HONSE_TUNING[species]
   const { sprite, tinted } = pickHonseSprite(species, rng)
   return {
+    id,
     x, y,
     vx: 0, vy: 0,
+    steerSide: 1,
+    slideDirX: 0,
+    slideDirY: 0,
+    slideUntil: 0,
     species,
     herdId,
     isLead,
+    belled: false,
     facingRight: false,
     facingLockedUntil: 0,
     homeX: x, homeY: y,
@@ -360,16 +396,15 @@ export function spookHonse(h: Honse, fromX: number, fromY: number, gameTime: num
 }
 
 export function spookHonsesFromShot(
-  honses: Honse[],
+  honses: Map<EntityId, Honse>,
   sx: number,
   sy: number,
   gameTime: number,
   rng: () => number,
-  mountedIndex: number | null = null,
+  mountedIds: ReadonlySet<EntityId>,
 ) {
-  for (let i = 0; i < honses.length; i++) {
-    if (i === mountedIndex) continue
-    const h = honses[i]
+  for (const h of honses.values()) {
+    if (mountedIds.has(h.id)) continue
     const r = HONSE_TUNING[h.species].spookRadius
     const dx = h.x - sx
     const dy = h.y - sy
@@ -404,8 +439,9 @@ function pickIdleBehavior(h: Honse, now: number, rng: () => number) {
       const homeAngle = Math.atan2(dy, dx)
       angle = homeAngle + (rng() * 2 - 1) * t.homeBiasHalfAngle
     }
-    h.vx = Math.cos(angle) * t.walkSpeed
-    h.vy = Math.sin(angle) * t.walkSpeed
+    const speed = h.belled ? t.walkSpeed * t.bellLeadSpeedMul : t.walkSpeed
+    h.vx = Math.cos(angle) * speed
+    h.vy = Math.sin(angle) * speed
     h.modeUntil = now + t.idleWalkMinMs + rng() * (t.idleWalkMaxMs - t.idleWalkMinMs)
   } else {
     h.vx = 0
@@ -431,36 +467,76 @@ export function getHonseRopePull(
 
 const HERD_GRID_CELL = Math.max(...Object.values(HONSE_TUNING).map(t => t.herdRadius))
 
-type HerdGrid = Map<string, number[]>
+type HerdGrid = Map<string, EntityId[]>
 
 function cellKey(cx: number, cy: number): string {
   return `${cx},${cy}`
 }
 
-function buildHerdGrid(honses: Honse[], mountedIndex: number | null): HerdGrid {
+function buildHerdGrid(honses: Map<EntityId, Honse>, mountedIds: ReadonlySet<EntityId>): HerdGrid {
   const grid: HerdGrid = new Map()
-  for (let i = 0; i < honses.length; i++) {
-    if (i === mountedIndex) continue
-    const h = honses[i]
+  for (const h of honses.values()) {
+    if (mountedIds.has(h.id)) continue
     if (h.tame) continue
     if (!HONSE_TRAITS[h.species].herds) continue
     const cx = Math.floor(h.x / HERD_GRID_CELL)
     const cy = Math.floor(h.y / HERD_GRID_CELL)
     const key = cellKey(cx, cy)
     const bucket = grid.get(key)
-    if (bucket) bucket.push(i)
-    else grid.set(key, [i])
+    if (bucket) bucket.push(h.id)
+    else grid.set(key, [h.id])
   }
   return grid
 }
 
+function followLeadSteer(self: Honse, lead: Honse, speed: number, distMul: number): { vx: number; vy: number } {
+  const dx = lead.x - self.x
+  const dy = lead.y - self.y
+  const d = Math.sqrt(dx * dx + dy * dy)
+  if (d <= 0.0001) return { vx: 0, vy: 0 }
+  const followDist = self.spacing * distMul
+  if (d > followDist) return { vx: (dx / d) * speed, vy: (dy / d) * speed }
+  if (d > self.spacing) {
+    const ramp = (d - self.spacing) / (followDist - self.spacing)
+    return { vx: (dx / d) * speed * ramp, vy: (dy / d) * speed * ramp }
+  }
+  return { vx: 0, vy: 0 }
+}
+
+function nearestBellLead(self: Honse, bellLeads: Honse[]): Honse | null {
+  const radius = HONSE_TUNING[self.species].bellFollowRadius
+  let best: Honse | null = null
+  let bestSq = radius * radius
+  for (const lead of bellLeads) {
+    if (lead.species !== self.species) continue
+    const dx = lead.x - self.x
+    const dy = lead.y - self.y
+    const dSq = dx * dx + dy * dy
+    if (dSq <= bestSq) {
+      best = lead
+      bestSq = dSq
+    }
+  }
+  return best
+}
+
+export function findHonseAt(honses: Map<EntityId, Honse>, x: number, y: number, skipId: EntityId | null = null): Honse | null {
+  for (const h of honses.values()) {
+    if (h.dying || h.id === skipId) continue
+    const b = getHonseBodyAABB(h)
+    if (x >= b.x - HONSE_PICK_MARGIN && x <= b.x + b.w + HONSE_PICK_MARGIN
+      && y >= b.y - HONSE_PICK_MARGIN && y <= b.y + b.h + HONSE_PICK_MARGIN) return h
+  }
+  return null
+}
+
 function getHerdSteer(
-  honses: Honse[],
-  selfIndex: number,
+  honses: Map<EntityId, Honse>,
+  self: Honse,
   grid: HerdGrid,
-  leadByHerdId: Map<number, number>,
+  leadByHerdId: Map<number, EntityId>,
+  bellLead: Honse | null,
 ): { vx: number; vy: number } {
-  const self = honses[selfIndex]
   const selfT = HONSE_TUNING[self.species]
   const selfTraits = HONSE_TRAITS[self.species]
   let sumX = 0, sumY = 0, count = 0
@@ -475,10 +551,10 @@ function getHerdSteer(
     for (let gy = selfCY - 1; gy <= selfCY + 1; gy++) {
       const bucket = grid.get(cellKey(gx, gy))
       if (!bucket) continue
-      for (const j of bucket) {
-        if (j === selfIndex) continue
-        const o = honses[j]
-        if (o.species !== self.species) continue
+      for (const otherId of bucket) {
+        if (otherId === self.id) continue
+        const o = honses.get(otherId)
+        if (!o || o.species !== self.species) continue
         const dx = o.x - self.x
         const dy = o.y - self.y
         const dSq = dx * dx + dy * dy
@@ -497,80 +573,98 @@ function getHerdSteer(
   }
 
   let vx = 0, vy = 0
+  let cohesion = 0
 
-  if (selfTraits.hasLead && !self.isLead) {
-    const leadIdx = leadByHerdId.get(self.herdId)
-    if (leadIdx !== undefined && leadIdx !== selfIndex) {
-      const lead = honses[leadIdx]
-      const dx = lead.x - self.x
-      const dy = lead.y - self.y
-      const d = Math.sqrt(dx * dx + dy * dy)
-      if (d > 0.0001) {
-        const followDist = self.spacing * 2
-        if (d > followDist) {
-          vx += (dx / d) * selfT.herdCohesion
-          vy += (dy / d) * selfT.herdCohesion
-        } else if (d > self.spacing) {
-          const ramp = (d - self.spacing) / (followDist - self.spacing)
-          vx += (dx / d) * selfT.herdCohesion * ramp
-          vy += (dy / d) * selfT.herdCohesion * ramp
-        }
-      }
+  if (bellLead) {
+    const follow = followLeadSteer(self, bellLead, selfT.bellFollowSpeed, selfT.bellFollowDistMul)
+    vx += follow.vx
+    vy += follow.vy
+    cohesion = selfT.bellCohesion
+  } else if (selfTraits.hasLead && !self.isLead && !self.belled) {
+    const leadId = leadByHerdId.get(self.herdId)
+    const lead = leadId !== undefined && leadId !== self.id ? honses.get(leadId) : undefined
+    if (lead) {
+      const follow = followLeadSteer(self, lead, selfT.herdLeadFollowSpeed, selfT.herdLeadFollowDistMul)
+      vx += follow.vx
+      vy += follow.vy
     }
-  } else if (!selfTraits.hasLead && count > 0) {
-    const cx = sumX / count
-    const cy = sumY / count
-    let dx = cx - self.x
-    let dy = cy - self.y
+  } else if (!selfTraits.hasLead && !self.belled) {
+    cohesion = selfT.herdCohesion
+  }
+
+  if (cohesion > 0 && count > 0) {
+    const dx = sumX / count - self.x
+    const dy = sumY / count - self.y
     const d = Math.sqrt(dx * dx + dy * dy)
     if (d > 0.0001) {
-      vx += (dx / d) * selfT.herdCohesion
-      vy += (dy / d) * selfT.herdCohesion
+      const pull = cohesion * Math.min(d / sep, 1)
+      vx += (dx / d) * pull
+      vy += (dy / d) * pull
     }
   }
 
-  vx += sepX * selfT.herdSeparation
-  vy += sepY * selfT.herdSeparation
+  let pushX = sepX * selfT.herdSeparation
+  let pushY = sepY * selfT.herdSeparation
+  const pushLen = Math.sqrt(pushX * pushX + pushY * pushY)
+  if (pushLen > selfT.herdSeparationMax) {
+    pushX *= selfT.herdSeparationMax / pushLen
+    pushY *= selfT.herdSeparationMax / pushLen
+  }
+  vx += pushX
+  vy += pushY
   return { vx, vy }
 }
 
+function steerAlong(
+  h: Honse,
+  dirX: number, dirY: number,
+  maxStep: number,
+  blocked: (px: number, py: number) => boolean,
+): { dirX: number; dirY: number; moved: boolean; turned: boolean } | null {
+  const lookahead = Math.max(HONSE_STEER_PROBE, maxStep)
+  return steerStep(h, h.x + dirX * lookahead, h.y + dirY * lookahead, maxStep, HONSE_STEER_PROBE, blocked)
+}
+
 export function updateHonses(
-  honses: Honse[],
+  honses: Map<EntityId, Honse>,
   dt: number,
   gameTime: number,
-  collidesAt: (px: number, py: number, ignoreHonseIndex: number) => boolean,
-  getTethers: (honseIndex: number) => { x: number; y: number }[] = () => [],
-  mountedIndex: number | null = null,
-  playerPos: { x: number; y: number } | null = null,
-  getLeaderPos: (honseIndex: number) => { x: number; y: number } | null = () => null,
+  collidesAt: (px: number, py: number, ignoreHonseId: EntityId) => boolean,
+  getTethers: (honseId: EntityId) => { x: number; y: number }[] = () => [],
+  mountedIds: ReadonlySet<EntityId>,
+  targets: readonly AiTarget[],
+  getLeaderPos: (honseId: EntityId) => { x: number; y: number } | null = () => null,
   caravanSpeed: number = HONSE_DEFAULTS.walkSpeed,
   getNearestTrough: (kind: TroughKind, hx: number, hy: number) => { x: number; y: number } | null = () => null,
   consumeFromTrough: (kind: TroughKind, tx: number, ty: number, max: number) => number = () => 0,
-  rng: () => number = () => 0,
+  rng: () => number,
 ) {
   const now = gameTime
   const step = dt / 1000
 
-  const herdGrid = buildHerdGrid(honses, mountedIndex)
-  const leadByHerdId: Map<number, number> = new Map()
-  for (let i = 0; i < honses.length; i++) {
-    const h = honses[i]
-    if (h.isLead && !h.dying) leadByHerdId.set(h.herdId, i)
+  const herdGrid = buildHerdGrid(honses, mountedIds)
+  const leadByHerdId: Map<number, EntityId> = new Map()
+  for (const h of honses.values()) {
+    if (h.isLead && !h.dying) leadByHerdId.set(h.herdId, h.id)
   }
+  const bellLeads = [...honses.values()].filter(h => h.belled && !h.dying)
 
-  for (let i = 0; i < honses.length; i++) {
-    if (i === mountedIndex) continue
-    const h = honses[i]
+  for (const h of honses.values()) {
+    if (mountedIds.has(h.id)) continue
+    const id = h.id
+    const playerPos = nearestTarget(targets, h.x, h.y)
+    const blocked = (px: number, py: number) => collidesAt(px, py, id)
 
     if (h.dying || now < h.knockbackUntil) continue
     if (now < h.feedUntil) { h.vx = 0; h.vy = 0; continue }
 
     const t = HONSE_TUNING[h.species]
     const traits = HONSE_TRAITS[h.species]
+    const bellLead = traits.bellable && traits.herds && !h.tame && !h.belled ? nearestBellLead(h, bellLeads) : null
 
     if (traits.needsTrough) {
-      if (h.nextHungerTickAt === 0) h.nextHungerTickAt = now + HONSE_HUNGER_TICK_MS + 800 + Math.floor((i * 547) % 2200)
-      if (h.nextThirstTickAt === 0) h.nextThirstTickAt = now + HONSE_THIRST_TICK_MS + 800 + Math.floor((i * 911) % 2200)
+      if (h.nextHungerTickAt === 0) h.nextHungerTickAt = now + HONSE_HUNGER_TICK_MS + 800 + Math.floor((id * 547) % 2200)
+      if (h.nextThirstTickAt === 0) h.nextThirstTickAt = now + HONSE_THIRST_TICK_MS + 800 + Math.floor((id * 911) % 2200)
       while (now >= h.nextHungerTickAt) {
         if (h.hunger > 0) h.hunger -= 1
         h.nextHungerTickAt += HONSE_HUNGER_TICK_MS
@@ -587,9 +681,8 @@ export function updateHonses(
       if (pdx * pdx + pdy * pdy < t.avoidRadius * t.avoidRadius) {
         let nearby = 0
         const herdRSq = t.herdRadius * t.herdRadius
-        for (let j = 0; j < honses.length; j++) {
-          if (j === i) continue
-          const o = honses[j]
+        for (const o of honses.values()) {
+          if (o === h) continue
           if (o.species !== h.species) continue
           if (o.dying) continue
           const dx = o.x - h.x
@@ -637,12 +730,12 @@ export function updateHonses(
       let blocked = false
       if (vx !== 0) {
         const nextX = h.x + vx * step
-        if (collidesAt(nextX, h.y, i)) blocked = true
+        if (collidesAt(nextX, h.y, id)) blocked = true
         else h.x = nextX
       }
       if (vy !== 0) {
         const nextY = h.y + vy * step
-        if (collidesAt(h.x, nextY, i)) blocked = true
+        if (collidesAt(h.x, nextY, id)) blocked = true
         else h.y = nextY
       }
       h.vx = vx
@@ -662,11 +755,11 @@ export function updateHonses(
       const vy = h.fleeDirY * t.chargeDashSpeed * factor
       if (vx !== 0) {
         const nextX = h.x + vx * step
-        if (!collidesAt(nextX, h.y, i)) h.x = nextX
+        if (!collidesAt(nextX, h.y, id)) h.x = nextX
       }
       if (vy !== 0) {
         const nextY = h.y + vy * step
-        if (!collidesAt(h.x, nextY, i)) h.y = nextY
+        if (!collidesAt(h.x, nextY, id)) h.y = nextY
       }
       h.vx = vx
       h.vy = vy
@@ -677,13 +770,13 @@ export function updateHonses(
       continue
     }
 
-    const tethers = getTethers(i)
+    const tethers = getTethers(id)
     const tether = tethers.length > 0 ? tethers[0] : null
 
     let moved = false
 
     if (traits.tameable && h.tame && tether) {
-      const leaderPos = getLeaderPos(i)
+      const leaderPos = getLeaderPos(id)
       if (leaderPos) {
         const neck = getHonseNeckAnchor(h)
         const dx = leaderPos.x - neck.x
@@ -693,8 +786,12 @@ export function updateHonses(
         if (dist > t.followDeadzone) {
           const ramp = Math.min((dist - t.followDeadzone) / t.followRampBand, 1)
           const speed = caravanSpeed * h.speedMul * ramp
-          vx = (dx / dist) * speed
-          vy = (dy / dist) * speed
+          const steer = steerAround(h.x, h.y, h.x + dx, h.y + dy, HONSE_STEER_PROBE, h.steerSide, blocked)
+          if (steer) {
+            h.steerSide = steer.side
+            vx = steer.dirX * speed
+            vy = steer.dirY * speed
+          }
         }
         if (now >= h.facingLockedUntil) {
           const newFacing = vx > 0.001 ? true : vx < -0.001 ? false : h.facingRight
@@ -710,7 +807,7 @@ export function updateHonses(
     }
 
     let avoiding = false
-    if (!moved && traits.avoidsPlayer && !h.tame && playerPos && !(tether && mountedIndex !== null)) {
+    if (!moved && traits.avoidsPlayer && !h.tame && playerPos && !(tether && mountedIds.size > 0)) {
       const ax = h.x - playerPos.x
       const ay = h.y - playerPos.y
       const distSq = ax * ax + ay * ay
@@ -728,22 +825,19 @@ export function updateHonses(
       const remaining = h.modeUntil - now
       const ease = remaining < t.spookEaseMs ? remaining / t.spookEaseMs : 1
       const speed = h.fleeSpeed * h.speedMul * ease
-      const vx = h.fleeDirX * speed
-      const vy = h.fleeDirY * speed
+      const r = speed > 0 ? steerAlong(h, h.fleeDirX, h.fleeDirY, speed * step, blocked) : null
+      if (r?.turned) {
+        h.fleeDirX = r.dirX
+        h.fleeDirY = r.dirY
+      }
+      const vx = r ? r.dirX * speed : 0
+      const vy = r ? r.dirY * speed : 0
       if (now >= h.facingLockedUntil) {
         const newFacing = vx > 0.001 ? true : vx < -0.001 ? false : h.facingRight
         if (newFacing !== h.facingRight) {
           h.facingRight = newFacing
           h.facingLockedUntil = now + t.facingLockMs
         }
-      }
-      if (vx !== 0) {
-        const nextX = h.x + vx * step
-        if (!collidesAt(nextX, h.y, i)) h.x = nextX
-      }
-      if (vy !== 0) {
-        const nextY = h.y + vy * step
-        if (!collidesAt(h.x, nextY, i)) h.y = nextY
       }
       h.vx = vx
       h.vy = vy
@@ -752,26 +846,13 @@ export function updateHonses(
 
     if (!moved && !avoiding && now < h.leaveUntil) {
       const speed = t.walkSpeed * h.speedMul
-      const baseAngle = Math.atan2(h.leaveDirY, h.leaveDirX)
-      const SWEEP_STEPS = [0, 0.26, -0.26, 0.52, -0.52, 0.79, -0.79, 1.05, -1.05, 1.31, -1.31, 1.57, -1.57]
-      let chosenVx = h.leaveDirX * speed
-      let chosenVy = h.leaveDirY * speed
-      let chosenAngle = baseAngle
-      for (const offset of SWEEP_STEPS) {
-        const a = baseAngle + offset
-        const tryVx = Math.cos(a) * speed
-        const tryVy = Math.sin(a) * speed
-        const xClear = !collidesAt(h.x + tryVx * step, h.y, i)
-        const yClear = !collidesAt(h.x, h.y + tryVy * step, i)
-        if (xClear || yClear) {
-          chosenVx = tryVx
-          chosenVy = tryVy
-          chosenAngle = a
-          break
-        }
+      const r = steerAlong(h, h.leaveDirX, h.leaveDirY, speed * step, blocked)
+      if (r) {
+        h.leaveDirX = r.dirX
+        h.leaveDirY = r.dirY
       }
-      h.leaveDirX = Math.cos(chosenAngle)
-      h.leaveDirY = Math.sin(chosenAngle)
+      const chosenVx = r ? r.dirX * speed : 0
+      const chosenVy = r ? r.dirY * speed : 0
       if (now >= h.facingLockedUntil) {
         const newFacing = chosenVx > 0.001 ? true : chosenVx < -0.001 ? false : h.facingRight
         if (newFacing !== h.facingRight) {
@@ -779,21 +860,13 @@ export function updateHonses(
           h.facingLockedUntil = now + t.facingLockMs
         }
       }
-      if (chosenVx !== 0) {
-        const nextX = h.x + chosenVx * step
-        if (!collidesAt(nextX, h.y, i)) h.x = nextX
-      }
-      if (chosenVy !== 0) {
-        const nextY = h.y + chosenVy * step
-        if (!collidesAt(h.x, nextY, i)) h.y = nextY
-      }
       h.vx = chosenVx
       h.vy = chosenVy
       moved = true
     }
 
     if (!moved && !avoiding && traits.needsTrough && now >= h.nextSeekAt) {
-      h.nextSeekAt = now + 500 + (i * 547) % 1500
+      h.nextSeekAt = now + 500 + (id * 547) % 1500
       const thirstDeficit = HONSE_MAX_NEED - h.thirst
       const hungerDeficit = HONSE_MAX_NEED - h.hunger
       const wantsWater = thirstDeficit >= HONSE_SEEK_DEFICIT
@@ -841,7 +914,7 @@ export function updateHonses(
                 h.leaveDirX = ex / ed
                 h.leaveDirY = ey / ed
               } else {
-                const a = (i * 1.732) % (Math.PI * 2)
+                const a = (id * 1.732) % (Math.PI * 2)
                 h.leaveDirX = Math.cos(a)
                 h.leaveDirY = Math.sin(a)
               }
@@ -861,9 +934,8 @@ export function updateHonses(
             const myDyT = h.y - target.y
             const inFeedZone = myDxT * myDxT + myDyT * myDyT <= feedZoneSq
             if (inFeedZone) {
-              for (let j = 0; j < honses.length; j++) {
-                if (j === i) continue
-                const other = honses[j]
+              for (const other of honses.values()) {
+                if (other === h) continue
                 const odxT = other.x - target.x
                 const odyT = other.y - target.y
                 if (odxT * odxT + odyT * odyT > feedZoneSq) continue
@@ -876,20 +948,18 @@ export function updateHonses(
                 vy += (ry / rd) * speed * push
               }
             }
+            const seekLen = Math.sqrt(vx * vx + vy * vy)
+            if (seekLen > 0) {
+              const r = steerAlong(h, vx / seekLen, vy / seekLen, seekLen * step, blocked)
+              vx = r ? r.dirX * seekLen : 0
+              vy = r ? r.dirY * seekLen : 0
+            }
             if (now >= h.facingLockedUntil) {
               const newFacing = vx > 0.001 ? true : vx < -0.001 ? false : h.facingRight
               if (newFacing !== h.facingRight) {
                 h.facingRight = newFacing
                 h.facingLockedUntil = now + t.facingLockMs
               }
-            }
-            if (vx !== 0) {
-              const nextX = h.x + vx * step
-              if (!collidesAt(nextX, h.y, i)) h.x = nextX
-            }
-            if (vy !== 0) {
-              const nextY = h.y + vy * step
-              if (!collidesAt(h.x, nextY, i)) h.y = nextY
             }
             h.vx = vx
             h.vy = vy
@@ -902,7 +972,7 @@ export function updateHonses(
 
     if (!moved) {
       if (!avoiding) {
-        if (traits.hasLead && !h.isLead) {
+        if (bellLead || (traits.hasLead && !h.isLead && !h.belled)) {
           h.vx = 0
           h.vy = 0
           h.mode = 'idle'
@@ -915,7 +985,7 @@ export function updateHonses(
       let vy = h.vy
 
       if (!h.tame && traits.herds) {
-        const steer = getHerdSteer(honses, i, herdGrid, leadByHerdId)
+        const steer = getHerdSteer(honses, h, herdGrid, leadByHerdId, bellLead)
         vx += steer.vx
         vy += steer.vy
       }
@@ -923,23 +993,29 @@ export function updateHonses(
       vx += pull.vx
       vy += pull.vy
 
+      const vlen = Math.sqrt(vx * vx + vy * vy)
+      let faceX = vx
+      if (vlen > 0) {
+        const sliding = now < h.slideUntil
+        const dirX = sliding ? h.slideDirX : vx / vlen
+        const dirY = sliding ? h.slideDirY : vy / vlen
+        const r = steerAlong(h, dirX, dirY, vlen * step, blocked)
+        if (r) faceX = r.dirX
+        if (r?.turned) {
+          h.slideDirX = r.dirX
+          h.slideDirY = r.dirY
+          h.slideUntil = now + HONSE_SLIDE_COMMIT_MS
+        }
+      }
+
       if (now >= h.facingLockedUntil) {
         let newFacing = h.facingRight
-        if (vx > 0.001) newFacing = true
-        else if (vx < -0.001) newFacing = false
+        if (faceX > 0.001) newFacing = true
+        else if (faceX < -0.001) newFacing = false
         if (newFacing !== h.facingRight) {
           h.facingRight = newFacing
           h.facingLockedUntil = now + t.facingLockMs
         }
-      }
-
-      if (vx !== 0) {
-        const nextX = h.x + vx * step
-        if (!collidesAt(nextX, h.y, i)) h.x = nextX
-      }
-      if (vy !== 0) {
-        const nextY = h.y + vy * step
-        if (!collidesAt(h.x, nextY, i)) h.y = nextY
       }
     }
   }

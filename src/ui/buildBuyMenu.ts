@@ -2,43 +2,27 @@ import Phaser from 'phaser'
 import { addPanelTitle } from '../panelTitle'
 import { COLORS, FONT } from '../colors'
 import { outlineIcon } from './iconOutline'
-import { state } from '../game/state'
-import { ITEMS, type ItemType, type ItemStack } from '../items/types'
-import { UI_BAR_HEIGHT, UI_INVENTORY_BAR_HEIGHT } from '../scenes/UI'
+import { BUILDINGS } from '../game/state'
+import { ITEMS } from '../items/types'
+import { SHOPS, DEFAULT_BULK_QTY, shopRowKey, shopRowOwned, shopRowVisible, type ShopBuyRow, type ShopDef, type ShopId } from '../items/shops'
+import { submitIntent } from '../game/intents'
+import { UI_BAR_HEIGHT, UI_INVENTORY_BAR_HEIGHT, GOLD_CHANGED_EVENT } from '../scenes/UI'
+import { getLocalPlayer } from '../game/playerState'
 import { attachSlotHover, attachSlotTooltip } from './hover'
 import { buildInteriorBackdrop, INTERIOR_PALETTES } from '../scenes/InteriorBackdrop'
-
-export interface BuyMenuEntry {
-  type: ItemType
-  buyPrice: number
-  name?: string
-  description?: string
-  sprite?: string
-  scale?: number
-  singleQty?: number
-  bulkQty?: number
-  onBuy?: () => void
-  isOwned?: () => boolean
-  afterBuy?: () => void
-}
-
-export type BuyMenuRow =
-  | { kind: 'item'; entry: BuyMenuEntry }
-  | { kind: 'header'; label: string; singleLabel?: string; bulkLabel?: string }
-
-export interface BuyMenuOptions {
-  title: string
-  rows: BuyMenuRow[]
-  palette: keyof typeof INTERIOR_PALETTES
-  visibleRows?: number
-}
 
 export interface BuyMenuHandle {
   onCleanup: () => void
 }
 
-export function buildBuyMenu(scene: Phaser.Scene, opts: BuyMenuOptions): BuyMenuHandle {
-  const { title, rows: ROWS, palette, visibleRows = 4 } = opts
+const BUY_MENU_VISIBLE_ROWS = 4
+const UNLOCK_ICON_SCALE = 2
+
+export function buildBuyMenu(scene: Phaser.Scene, shopId: ShopId): BuyMenuHandle {
+  const shop: ShopDef = SHOPS[shopId]
+  const { title, palette } = shop
+  const visibleRows = BUY_MENU_VISIBLE_ROWS
+  const ROWS = shop.rows.filter(r => shopRowVisible(getLocalPlayer(), r))
   buildInteriorBackdrop(scene, INTERIOR_PALETTES[palette])
 
   const w = scene.cameras.main.width
@@ -57,7 +41,7 @@ export function buildBuyMenu(scene: Phaser.Scene, opts: BuyMenuOptions): BuyMenu
   const PANEL_PAD_Y = 24
   const TITLE_BAND = 36
 
-  const hasAnyBulkRow = ROWS.some(r => r.kind === 'item' && !r.entry.onBuy && ITEMS[r.entry.type] !== undefined && ITEMS[r.entry.type].maxStack > 1)
+  const hasAnyBulkRow = ROWS.some(r => r.kind === 'item' && ITEMS[r.type].maxStack > 1)
   const anyHeaderHasLabels = ROWS.some(r => r.kind === 'header' && (r.singleLabel !== undefined || r.bulkLabel !== undefined))
   const ROW_W = ICON_W + GAP + NAME_W + GAP + COST_W + (hasAnyBulkRow ? GAP + BULK_W : 0)
 
@@ -82,7 +66,7 @@ export function buildBuyMenu(scene: Phaser.Scene, opts: BuyMenuOptions): BuyMenu
     scene.add.bitmapText(costX, viewportTop - 18, 'mainSmall', 'x1', FONT.desc)
       .setOrigin(0.5, 0.5)
       .setTint(COLORS.uiText)
-    scene.add.bitmapText(bulkX, viewportTop - 18, 'mainSmall', 'x10', FONT.desc)
+    scene.add.bitmapText(bulkX, viewportTop - 18, 'mainSmall', `x${DEFAULT_BULK_QTY}`, FONT.desc)
       .setOrigin(0.5, 0.5)
       .setTint(COLORS.uiText)
   }
@@ -107,66 +91,14 @@ export function buildBuyMenu(scene: Phaser.Scene, opts: BuyMenuOptions): BuyMenu
     headerText: Phaser.GameObjects.BitmapText
     headerSingleLabel: Phaser.GameObjects.BitmapText
     headerBulkLabel: Phaser.GameObjects.BitmapText
-    entry: BuyMenuEntry | null
+    entry: ShopBuyRow | null
   }
 
   const rowSlots: RowSlot[] = []
   let topIndex = 0
 
-  const tryCursorFirst = (stack: ItemStack): number => {
-    const ui = scene.scene.get('UI') as Phaser.Scene & { getDragController?: () => { tryAddToHeld: (s: ItemStack) => number } }
-    const drag = ui?.getDragController?.()
-    if (!drag) return 0
-    return drag.tryAddToHeld(stack)
-  }
-
-  const buyOne = (entry: BuyMenuEntry) => {
-    if (entry.isOwned && entry.isOwned()) return
-    const qty = entry.singleQty ?? 1
-    const totalCost = entry.buyPrice * qty
-    const gold = (scene.registry.get('gold') as number | undefined) ?? 0
-    if (gold < totalCost) return
-    if (!state.trySpend(totalCost, scene.registry)) return
-    if (entry.onBuy) {
-      entry.onBuy()
-      refresh()
-      return
-    }
-    const stack: ItemStack = { type: entry.type, count: qty }
-    const onCursor = tryCursorFirst(stack)
-    stack.count -= onCursor
-    let added = 0
-    if (stack.count > 0) added = state.inventoryAddAnywhere(stack)
-    const totalAccepted = onCursor + added
-    if (totalAccepted <= 0) {
-      state.addGold(totalCost, scene.registry)
-      return
-    }
-    if (totalAccepted < qty) state.addGold((qty - totalAccepted) * entry.buyPrice, scene.registry)
-    scene.registry.events.emit('inventory-changed')
-    entry.afterBuy?.()
-    refresh()
-  }
-
-  const buyBulk = (entry: BuyMenuEntry) => {
-    const qty = entry.bulkQty ?? 10
-    const totalCost = entry.buyPrice * qty
-    const gold = (scene.registry.get('gold') as number | undefined) ?? 0
-    if (gold < totalCost) return
-    if (!state.trySpend(totalCost, scene.registry)) return
-    const stack: ItemStack = { type: entry.type, count: qty }
-    const onCursor = tryCursorFirst(stack)
-    stack.count -= onCursor
-    let added = 0
-    if (stack.count > 0) added = state.inventoryAddAnywhere(stack)
-    const totalAccepted = onCursor + added
-    if (totalAccepted <= 0) {
-      state.addGold(totalCost, scene.registry)
-      return
-    }
-    if (totalAccepted < qty) state.addGold((qty - totalAccepted) * entry.buyPrice, scene.registry)
-    scene.registry.events.emit('inventory-changed')
-    entry.afterBuy?.()
+  const buy = (row: ShopBuyRow, bulk: boolean) => {
+    if (!submitIntent({ kind: 'shop-buy', shopId, key: shopRowKey(row), bulk })) return
     refresh()
   }
 
@@ -191,7 +123,7 @@ export function buildBuyMenu(scene: Phaser.Scene, opts: BuyMenuOptions): BuyMenu
     const headerBulkLabel = scene.add.bitmapText(bulkX, rowY, 'mainSmall', '', FONT.desc).setOrigin(0.5, 0.5).setTint(COLORS.uiText)
 
     const row: RowSlot = { rowY, iconSlot, nameSlot, costSlot, iconHover, nameHover, costHover, icon, label, desc, cost, coin, headerText, headerSingleLabel, headerBulkLabel, entry: null }
-    const peek = () => row.entry && ITEMS[row.entry.type] !== undefined ? { type: row.entry.type, count: 1 } : null
+    const peek = () => row.entry && row.entry.kind === 'item' ? { type: row.entry.type, count: 1 } : null
     attachSlotTooltip(iconSlot, peek)
     attachSlotTooltip(nameSlot, peek)
 
@@ -207,14 +139,14 @@ export function buildBuyMenu(scene: Phaser.Scene, opts: BuyMenuOptions): BuyMenu
       bulkSlot.on('pointerdown', (p: Phaser.Input.Pointer, _lx: number, _ly: number, ev: Phaser.Types.Input.EventData) => {
         if (!p.leftButtonDown()) return
         ev.stopPropagation()
-        if (row.entry) buyBulk(row.entry)
+        if (row.entry) buy(row.entry, true)
       })
     }
 
     const onClick = (p: Phaser.Input.Pointer, _lx: number, _ly: number, ev: Phaser.Types.Input.EventData) => {
       if (!p.leftButtonDown()) return
       ev.stopPropagation()
-      if (row.entry) buyOne(row.entry)
+      if (row.entry) buy(row.entry, false)
     }
     iconSlot.on('pointerdown', onClick)
     nameSlot.on('pointerdown', onClick)
@@ -236,7 +168,7 @@ export function buildBuyMenu(scene: Phaser.Scene, opts: BuyMenuOptions): BuyMenu
   }
 
   const refresh = () => {
-    const gold = (scene.registry.get('gold') as number | undefined) ?? 0
+    const gold = getLocalPlayer().gold
     const maxIdx = Math.max(0, ROWS.length - visibleRows)
     const t = maxIdx > 0 ? topIndex / maxIdx : 0
     scrollbarThumb.y = viewportTop + thumbHeight / 2 + t * (viewportH - thumbHeight)
@@ -278,7 +210,7 @@ export function buildBuyMenu(scene: Phaser.Scene, opts: BuyMenuOptions): BuyMenu
       row.headerText.setVisible(false)
       row.headerSingleLabel.setVisible(false)
       row.headerBulkLabel.setVisible(false)
-      const entry = r && r.kind === 'item' ? r.entry : null
+      const entry = r
       row.entry = entry
       const visible = entry !== null
       row.iconSlot.setVisible(visible)
@@ -299,18 +231,18 @@ export function buildBuyMenu(scene: Phaser.Scene, opts: BuyMenuOptions): BuyMenu
       if (row.bulkLabel) row.bulkLabel.setVisible(visible)
       if (row.bulkCoin) row.bulkCoin.setVisible(visible)
       if (!entry) continue
-      const def = ITEMS[entry.type] as { name: string; sprite: string; scale: number; desc?: string; maxStack: number } | undefined
-      const isUnlock = !!entry.onBuy
-      const owned = entry.isOwned ? entry.isOwned() : false
-      const spriteKey = entry.sprite ?? def?.sprite ?? 'item_crate'
-      const scaleVal = entry.scale ?? def?.scale ?? 2
-      const nameStr = entry.name ?? def?.name ?? entry.type
-      const descStr = entry.description ?? def?.desc ?? ''
+      const def = entry.kind === 'item' ? ITEMS[entry.type] : null
+      const building = entry.kind === 'unlock' && entry.unlock !== 'pipe' ? BUILDINGS[entry.unlock] : null
+      const owned = shopRowOwned(getLocalPlayer(), shopId, entry)
+      const spriteKey = entry.kind === 'unlock' ? (entry.sprite ?? entry.unlock) : def!.sprite
+      const scaleVal = def ? def.scale : UNLOCK_ICON_SCALE
+      const nameStr = entry.kind === 'unlock' ? (entry.name ?? building?.name ?? entry.unlock) : def!.name
+      const descStr = entry.kind === 'unlock' ? (entry.description ?? building?.description ?? '') : (def!.desc ?? '')
       row.icon.setTexture(spriteKey).setScale(scaleVal)
       row.label.setText(nameStr)
       row.desc.setText(descStr)
-      const singleQty = entry.singleQty ?? 1
-      const singleCost = entry.buyPrice * singleQty
+      const singleQty = entry.kind === 'item' ? entry.singleQty ?? 1 : 1
+      const singleCost = entry.price * singleQty
       row.cost.setText(owned ? 'owned' : `${singleCost}`)
       const affordable = gold >= singleCost
       const tint = owned ? COLORS.menuDisabled : (affordable ? COLORS.uiText : COLORS.menuDisabled)
@@ -318,10 +250,10 @@ export function buildBuyMenu(scene: Phaser.Scene, opts: BuyMenuOptions): BuyMenu
       row.desc.setTint(tint)
       row.cost.setTint(tint)
       if (row.bulkLabel) {
-        const hasBulk = !isUnlock && def !== undefined && def.maxStack > 1
+        const hasBulk = entry.kind === 'item' && def !== null && def.maxStack > 1
         if (hasBulk) {
-          const bulkQty = entry.bulkQty ?? 10
-          const bulkCost = entry.buyPrice * bulkQty
+          const bulkQty = entry.bulkQty ?? DEFAULT_BULK_QTY
+          const bulkCost = entry.price * bulkQty
           row.bulkLabel.setText(`${bulkCost}`)
           const bulkAffordable = gold >= bulkCost
           row.bulkLabel.setTint(bulkAffordable ? COLORS.uiText : COLORS.menuDisabled)
@@ -344,7 +276,7 @@ export function buildBuyMenu(scene: Phaser.Scene, opts: BuyMenuOptions): BuyMenu
   refresh()
 
   const onGoldChange = () => refresh()
-  scene.registry.events.on('changedata-gold', onGoldChange)
+  scene.registry.events.on(GOLD_CHANGED_EVENT, onGoldChange)
 
   scene.registry.set('wheel-block-rect', {
     x: panelX - PANEL_W / 2,
@@ -354,7 +286,7 @@ export function buildBuyMenu(scene: Phaser.Scene, opts: BuyMenuOptions): BuyMenu
   })
 
   const onCleanup = () => {
-    scene.registry.events.off('changedata-gold', onGoldChange)
+    scene.registry.events.off(GOLD_CHANGED_EVENT, onGoldChange)
     scene.registry.set('wheel-block-rect', undefined)
   }
 

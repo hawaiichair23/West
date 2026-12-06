@@ -6,7 +6,7 @@ const HORSE_NEAR_RANGE = 200
 export const barracksTrooper: DialogueGraph = {
   startNode: (ctx) => {
     if (ctx.npcX === undefined || ctx.npcY === undefined) return 'intro_solo'
-    const near = ctx.state.honses.some(h => {
+    const near = [...ctx.state.honses.values()].some(h => {
       const dx = h.x - ctx.npcX!
       const dy = h.y - ctx.npcY!
       return dx * dx + dy * dy <= HORSE_NEAR_RANGE * HORSE_NEAR_RANGE
@@ -36,17 +36,16 @@ export const barracksTrooper: DialogueGraph = {
       options: [
         {
           label: 'Yes.',
-          require: (ctx) => ctx.state.countItem('tobacco') >= 1,
+          require: (ctx) => ctx.player.countItem('tobacco') >= 1,
           effect: (ctx) => {
-            ctx.state.consumeItem('tobacco', 1)
-            ctx.state.flags.add('barracks_trooper_bribed')
-            ctx.events?.emit('inventory-changed')
+            ctx.player.consumeItem('tobacco', 1)
+            ctx.player.flags.add('barracks_trooper_bribed')
           },
           goto: 'follow_me',
         },
         {
           label: 'Yes.',
-          require: (ctx) => ctx.state.countItem('tobacco') < 1,
+          require: (ctx) => ctx.player.countItem('tobacco') < 1,
           goto: 'bluff_called',
         },
         { label: 'No.', goto: 'no_tobacco' },

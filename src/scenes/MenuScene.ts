@@ -1,23 +1,6 @@
-// Main menu scene. Boots before Overworld.
-//
-// Owns four screens, switched in-place by rebuilding display objects:
-//   main   — Start Game / Join Game / Options / Quit
-//   start  — world list on the left, settings panel on the right
-//   join   — room code input (networking wired in a later pass)
-//   options— placeholder, filled in later
-//
-// Why rebuild instead of multiple sub-scenes:
-//   One scene = one Phaser scene lifecycle to reason about, no scene-swap
-//   timing bugs during menu navigation. Each screen is a `destroyAll` + a
-//   build function. Cheap; nothing here is performance-sensitive.
-//
-// HTML inputs vs. Phaser text:
-//   Phaser has no native text input. Seed and room-code fields are real
-//   <input> elements overlaid on the canvas via a floating <div>. Removed
-//   from the DOM when the menu exits.
-
 import Phaser from 'phaser'
-import { state } from '../game/state'
+import { localState } from '../game/state'
+import { sharedState } from '../game/sharedState'
 import {
   WORLD_SETTINGS,
   resolveSettings,
@@ -25,54 +8,99 @@ import {
   type WorldSettings,
   type SettingDef,
   type SettingCategory,
+  type HostVisibility,
+  ONLINE_MODES,
 } from '../game/worldSettings'
 import { populateInitialState } from '../world/gen'
 import {
   listWorlds,
   createWorld,
-  loadWorld,
   deleteWorld,
   renameWorld,
+  setWorldSetting,
   type WorldSlot,
 } from '../game/save'
+import { DEFAULT_PLAYER_NAME, getPlayerName, setPlayerName } from '../game/identity'
 import { loadSprites } from '../sprites/loader'
-import { Overworld } from './Overworld'
-import { UI } from './UI'
-import { Interior } from './Interior'
-import { COLORS } from '../colors'
+import { CURSOR_TEXT } from '../sprites/data'
+import { dismissMenuOverlay, isTransitioning, loadIntoOverworld, playWorld, presentMenuBackground, switchMenuScreen } from '../game/sceneFlow'
+import { COLORS, hexColor } from '../colors'
+import { HOURGLASS_SPRITE, HOURGLASS_WHITE_SPRITE, HOURGLASS_SCALE, hourglassRotation } from '../ui/hourglass'
+import { isGrassAtScreen } from '../ui/terrainUnder'
+import { beginHosting, hostingStatus, hostPassword, joinRoom, leaveGame, setOffline, stopHostingBehindMenu } from '../game/net/play'
+import { relayLobby, type RoomListing } from '../game/net/lobby'
+import { currentRole, endSession } from '../game/net/session'
 
-type Screen = 'main' | 'start' | 'join' | 'options'
+type Screen = 'main' | 'start' | 'join' | 'options' | 'name'
 
-// Centralized palette for the menu. Keeping it local (not in colors.ts) so
-// the game's gameplay palette can drift without the menu following along.
 const MENU = {
-  bg:        0x1E1A15,      // base dark backdrop (right side of main menu)
-  leftPanel: COLORS.uiBarBg, // warm brown — shared with the HUD top bar and the canvas backdrop
-  panel:     0x2A2520,      // generic panel body (start/join/options screens)
-  panelLine: 0x4A3F30,      // subtle edge
-  accent:    0xDAA520,      // gold — titles, hover highlights
-  text:      0xF5F0E1,      // main cream text
-  textMuted: 0x8A8270,      // dimmed text (disabled rows, helper text)
-  danger:    0xCC4444,      // destructive (delete-world confirm)
+  bg:        0x1E1A15,
+  leftPanel: COLORS.uiBarBg,
+  panel:     COLORS.uiBarBg,
+  panelLine: 0x4A3F30,
+  inputLine: 0x6A5F40,
+  accent:    0xDAA520,
+  text:      0xF5F0E1,
+  textMuted: 0x8A8270,
+  danger:    0xCC4444,
 }
 
-// Width of the brown left panel on the main menu. All left-aligned content
-// (logo, subtitle, menu items) stays inside this column.
 const LEFT_PANEL_W = 380
+const MENU_BACKDROP_KEY = 'menu_backdrop'
+export const MENU_BACKDROP_FILE = 'menu_backdrop.png'
+const MENU_BACKDROP_DEPTH = -1
+const LOGO_FONT_SIZE = 120
+const LOGO_Y = 76
+const SUBTITLE_Y = 216
+const MENU_ROW_FONT_SIZE = 20
+const MENU_CURSOR_SCALE = 2
+const MENU_CURSOR_TINT = 0xD4A017
+const TEXT_CURSOR_Z = 1000
+const SAVE_ICON_PAD = 32
+const SAVE_ICON_DEPTH = 999998
+const SAVE_ICON_MS = 2000
+const MAIN_STATUS_GAP = 24
+const MAIN_STATUS_FONT_SIZE = 14
+const MAIN_STATUS_LINE_SPACING = 8
+const VISIBILITY_LABELS: Record<HostVisibility, string> = { off: 'Off', public: 'Public', private: 'Private' }
+
+
+type StatusLine = { text: string } | { label: string; value: string }
+
 
 export class MenuScene extends Phaser.Scene {
   private screen: Screen = 'main'
-  private layer!: Phaser.GameObjects.Container  // everything we draw clears via this
-  private domRoot!: HTMLDivElement               // floating overlay for <input>s
+  private layer!: Phaser.GameObjects.Container
+  private promptLayer!: Phaser.GameObjects.Container
+  promptCamera!: Phaser.Cameras.Scene2D.Camera
+  private domRoot!: HTMLDivElement
 
-  // Start-screen local state
-  private selectedWorldId: string | null = null  // null = "+ New World" row
+  private selectedWorldId: string | null = null
   private draftSettings: WorldSettings = resolveSettings()
   private activeCategory: string = WORLD_SETTINGS[0].id
   private confirmDeleteId: string | null = null
   private draftName: string = ''
   private worldListScroll: number = 0
+  private settingsScroll = 0
+  private settingsMaxTop = 0
+  private settingsPanelRect = { x: 0, y: 0, w: 0, h: 0 }
   private menuCursor?: Phaser.GameObjects.Sprite
+  private saveIcon?: Phaser.GameObjects.Sprite
+
+
+
+  private saveIconStart = 0
+  private notice: string | null = null
+
+  private rooms: RoomListing[] | null = null
+  private roomScroll = 0
+  private joinStatus: string | null = null
+  private pendingRoom: RoomListing | null = null
+  private joinPassword = ''
+
+  private overTextInput = false
+  private textCursorEl?: HTMLCanvasElement
+  uiCamera!: Phaser.Cameras.Scene2D.Camera
 
   constructor() {
     super({ key: 'MenuScene' })
@@ -80,25 +108,47 @@ export class MenuScene extends Phaser.Scene {
 
   preload() {
     loadSprites(this)
+    this.load.image(MENU_BACKDROP_KEY, MENU_BACKDROP_FILE)
   }
 
-  create() {
-    // Reset subscreen state on every entry. Instance fields persist across
-    // scene stop/start, so without this an ESC-from-game would drop the
-    // player back on whatever sub-page they were looking at before, which
-    // feels buggy. Main menu is always the entry point.
-    this.screen = 'main'
+  create(data?: { justSaved?: boolean; notice?: string | null }) {
+    this.screen = getPlayerName() ? 'main' : 'name'
+    this.notice = data?.notice ?? null
+
+    this.rooms = null
+    this.roomScroll = 0
+    this.joinStatus = null
+    this.pendingRoom = null
+    this.joinPassword = ''
+
     this.selectedWorldId = null
     this.confirmDeleteId = null
     this.draftSettings = resolveSettings()
     this.activeCategory = WORLD_SETTINGS[0].id
     this.draftName = ''
     this.worldListScroll = 0
+    this.settingsScroll = 0
 
-    this.input.on('wheel', (_p: Phaser.Input.Pointer, _o: unknown[], _dx: number, dy: number) => {
-      if (this.screen !== 'start') return
+    this.input.on('wheel', (p: Phaser.Input.Pointer, _o: unknown[], _dx: number, dy: number) => {
       const dir = dy > 0 ? 1 : dy < 0 ? -1 : 0
       if (dir === 0) return
+      if (this.screen === 'join') {
+        const maxRoomTop = Math.max(0, (this.rooms?.length ?? 0) - this.worldListVisibleRows())
+        const nextRoom = Math.max(0, Math.min(maxRoomTop, this.roomScroll + dir))
+        if (nextRoom === this.roomScroll) return
+        this.roomScroll = nextRoom
+        this.renderCurrent()
+        return
+      }
+      if (this.screen !== 'start') return
+      const r = this.settingsPanelRect
+      if (p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) {
+        const nextSettings = Math.max(0, Math.min(this.settingsMaxTop, this.settingsScroll + dir))
+        if (nextSettings === this.settingsScroll) return
+        this.settingsScroll = nextSettings
+        this.renderCurrent()
+        return
+      }
       const total = listWorlds().length + 1
       const visibleRows = this.worldListVisibleRows()
       const maxTop = Math.max(0, total - visibleRows)
@@ -108,24 +158,22 @@ export class MenuScene extends Phaser.Scene {
       this.renderCurrent()
     })
 
-    // The menu's right-hand background is the actual Overworld scene rendering
-    // behind us. Make the camera transparent so it shows through — otherwise
-    // Phaser clears to a solid color every frame and we never see it.
     this.cameras.main.setBackgroundColor('rgba(0,0,0,0)')
+    this.uiCamera = this.cameras.add(0, 0, this.scale.width, this.scale.height)
+    this.promptCamera = this.cameras.add(0, 0, this.scale.width, this.scale.height)
+    const fitUiCamera = (size: Phaser.Structs.Size) => {
+      this.uiCamera.setSize(size.width, size.height)
+      this.promptCamera.setSize(size.width, size.height)
+    }
+    this.scale.on(Phaser.Scale.Events.RESIZE, fitUiCamera)
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.scale.off(Phaser.Scale.Events.RESIZE, fitUiCamera))
     this.layer = this.add.container(0, 0)
+    this.promptLayer = this.add.container(0, 0)
+    this.cameras.main.ignore([this.layer, this.promptLayer])
+    this.uiCamera.ignore(this.promptLayer)
+    this.promptCamera.ignore(this.layer)
+    presentMenuBackground(this.game, () => this.addBackdrop())
 
-    // Ensure something's running behind the menu to actually show:
-    //   • If Overworld is paused (we got here via ESC) — leave it paused and
-    //     visible. The player's last frame stays on screen.
-    //   • If Overworld is already active (e.g. a preview from a previous
-    //     menu visit) — leave it running.
-    //   • Otherwise boot a fresh "preview" world with default settings and
-    //     a random seed. If the player clicks Create World without touching
-    //     any setting, we promote this preview in place — zero load.
-    this.ensureBackgroundWorld()
-
-    // Floating DOM layer for inputs. Sized to the game canvas; positioned
-    // on top of it. Pointer events pass through when nothing's inside.
     this.domRoot = document.createElement('div')
     this.domRoot.style.cssText = [
       'position:absolute',
@@ -144,12 +192,21 @@ export class MenuScene extends Phaser.Scene {
 
     this.renderCurrent()
 
-    if (this.game.canvas) this.game.canvas.style.cursor = 'none'
     this.menuCursor = this.add.sprite(this.input.activePointer.x, this.input.activePointer.y, 'cursor')
       .setOrigin(0, 0)
-      .setScale(2)
+      .setScale(MENU_CURSOR_SCALE)
       .setDepth(999999)
-      .setTint(0xD4A017)
+      .setTint(MENU_CURSOR_TINT)
+    this.cameras.main.ignore(this.menuCursor)
+    this.saveIcon = undefined
+    if (data?.justSaved) {
+      this.saveIcon = this.add.sprite(0, 0, HOURGLASS_WHITE_SPRITE).setScale(HOURGLASS_SCALE).setDepth(SAVE_ICON_DEPTH)
+      this.cameras.main.ignore(this.saveIcon)
+      this.promptCamera.ignore(this.saveIcon)
+      this.saveIconStart = this.game.loop.time
+    }
+    this.textCursorEl = this.buildTextCursor()
+    parent?.appendChild(this.textCursorEl)
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => {
       this.menuCursor?.setPosition(p.x, p.y)
     })
@@ -159,125 +216,193 @@ export class MenuScene extends Phaser.Scene {
   }
 
   update() {
-    if (!this.menuCursor) return
-    if (this.game.canvas && this.game.canvas.style.cursor !== 'none') {
-      this.game.canvas.style.cursor = 'none'
+    this.domRoot.style.opacity = isTransitioning(this.game) ? '0' : '1'
+
+    if (this.saveIcon) {
+      const elapsed = this.game.loop.time - this.saveIconStart
+      if (elapsed >= SAVE_ICON_MS) {
+        this.saveIcon.destroy()
+        this.saveIcon = undefined
+      } else {
+        const iconX = LEFT_PANEL_W + SAVE_ICON_PAD
+        const iconY = this.scale.height - SAVE_ICON_PAD
+        const tex = isGrassAtScreen(this.scene.manager, iconX, iconY) ? HOURGLASS_WHITE_SPRITE : HOURGLASS_SPRITE
+        if (this.saveIcon.texture.key !== tex) this.saveIcon.setTexture(tex)
+        this.saveIcon.setPosition(iconX, iconY).setRotation(hourglassRotation(elapsed))
+      }
     }
+    if (!this.menuCursor) return
+
+    this.menuCursor.setVisible(!this.overTextInput)
+    if (this.textCursorEl) this.textCursorEl.style.display = this.overTextInput ? 'block' : 'none'
+    if (this.overTextInput) return
     const p = this.input.activePointer
     const over = this.input.hitTestPointer(p).length > 0
     this.menuCursor.setTexture(over ? 'cursor_grab' : 'cursor')
   }
 
 
+
   private teardownDom() {
     this.domRoot?.remove()
+    this.textCursorEl?.remove()
   }
 
-  private ensureBackgroundWorld() {
-    const sm = this.scene
-    const anyState = state as unknown as Record<string, unknown>
-
-    if (sm.isActive('Overworld') || sm.isPaused('Overworld')) {
-      // Already running or paused — just make sure z-order is correct.
-      sm.sendToBack('Overworld')
-      sm.bringToTop('MenuScene')
-      return
+  private buildTextCursor(): HTMLCanvasElement {
+    const el = document.createElement('canvas')
+    el.width = CURSOR_TEXT[0].length
+    el.height = CURSOR_TEXT.length
+    const ctx = el.getContext('2d')!
+    ctx.fillStyle = hexColor(MENU_CURSOR_TINT)
+    for (let y = 0; y < el.height; y++) {
+      for (let x = 0; x < el.width; x++) {
+        if (CURSOR_TEXT[y][x]) ctx.fillRect(x, y, 1, 1)
+      }
     }
-
-    const previewSettings = resolveSettings()
-    const worldSeed = seedToInt('')
-    populateInitialState(worldSeed, previewSettings)
-    anyState.menuPreview = true
-    anyState.previewSeed = worldSeed
-    anyState.previewSettings = previewSettings
-
-    sm.launch('Overworld')
-    sm.sendToBack('Overworld')
-    sm.bringToTop('MenuScene')
-
-    // Belt-and-suspenders: Overworld reads menuPreview and skips its own UI
-    // launch. In case something slips through, disable its input so the
-    // hidden player can't be driven with the keyboard while on the menu.
-    const ow = sm.get('Overworld')
-    if (ow?.input) ow.input.enabled = false
-    if (ow?.input?.keyboard) ow.input.keyboard.enabled = false
+    el.style.cssText = [
+      'position:absolute',
+      'pointer-events:none',
+      'image-rendering:pixelated',
+      `z-index:${TEXT_CURSOR_Z}`,
+      'display:none',
+    ].join(';')
+    return el
   }
 
-  // Flip the running Overworld from "menu background" to "live game".
-  private promoteBackgroundToGame() {
-    const sm = this.scene
-    const anyState = state as unknown as Record<string, unknown>
-    anyState.menuPreview = false
-    anyState.pausedSlotId = null
-
-    const ow = sm.get('Overworld')
-    if (ow?.input) ow.input.enabled = true
-    if (ow?.input?.keyboard) ow.input.keyboard.enabled = true
-
-    sm.launch('UI')
-    sm.stop('MenuScene')
+  private addBackdrop() {
+    const backdrop = this.add.image(0, 0, MENU_BACKDROP_KEY)
+      .setOrigin(0, 0)
+      .setDepth(MENU_BACKDROP_DEPTH)
+    this.uiCamera.ignore(backdrop)
+    this.promptCamera.ignore(backdrop)
+    const fit = () => backdrop.setScale(this.scale.width / this.game.canvas.width)
+    fit()
+    this.scale.on(Phaser.Scale.Events.RESIZE, fit)
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.scale.off(Phaser.Scale.Events.RESIZE, fit))
   }
 
-  // Clear and rerender whichever screen is active.
   private renderCurrent() {
     this.layer.removeAll(true)
+    this.promptLayer.removeAll(true)
     this.domRoot.innerHTML = ''
+    this.overTextInput = false
     switch (this.screen) {
       case 'main':    this.renderMain();    break
       case 'start':   this.renderStart();   break
       case 'join':    this.renderJoin();    break
       case 'options': this.renderOptions(); break
+      case 'name':    this.renderNamePrompt(); break
     }
   }
 
   private goto(screen: Screen) {
-    this.screen = screen
-    this.confirmDeleteId = null
-    this.renderCurrent()
+    if (isTransitioning(this.game)) return
+    switchMenuScreen(this.game, () => {
+      this.screen = screen
+      this.confirmDeleteId = null
+      const current = listWorlds().find(wd => wd.id === localState.pausedSlotId)
+      if (screen === 'start' && current) this.selectWorld(current)
+      this.renderCurrent()
+      if (screen === 'join') this.refreshRooms()
+    })
   }
 
-  // ─────────────────────────────────────────────────────────────── MAIN ────
-  private renderMain() {
+  private renderMain(locked = false) {
     const h = this.scale.height
 
-    // Brown left panel — the menu's home, like the framed side column in DST.
-    // Right side is left dark so the (later) blurred-game background shows
-    // through. Tumbleweeds drift across the right side as atmosphere.
     const panel = this.add.graphics()
     panel.fillStyle(MENU.leftPanel, 1).fillRect(0, 0, LEFT_PANEL_W, h)
-    // Subtle inner edge where the panel meets the open space on the right.
     panel.fillStyle(0x000000, 0.25).fillRect(LEFT_PANEL_W - 2, 0, 2, h)
     this.layer.add(panel)
 
-    const logo = this.makeText(45, 90, 'West', 114, MENU.text, 'Retrogression').setOrigin(0, 0)
+    const logo = this.makeText(45, LOGO_Y, 'West', LOGO_FONT_SIZE, MENU.text, 'Retrogression').setOrigin(0, 0)
     this.layer.add(logo)
-    this.layer.add(this.makeText(54, 230, 'A FRONTIER GAME', 16, MENU.textMuted))
+    this.layer.add(this.makeText(54, SUBTITLE_Y, 'A FRONTIER GAME', 16, MENU.textMuted))
 
-    const items: Array<{ label: string; onClick: () => void; enabled?: boolean }> = [
-      { label: 'Load Game', onClick: () => this.goto('start')   },
+    const items: Array<{ label: string; onClick: () => void }> = [
+      { label: 'Host Game', onClick: () => this.goto('start')   },
       { label: 'Join Game', onClick: () => this.goto('join')    },
       { label: 'Options',   onClick: () => this.goto('options') },
-      { label: 'Quit',      onClick: () => window.close()       },
     ]
+    if (currentRole() !== 'offline' || hostingStatus()) {
+      items.push({ label: 'Disconnect', onClick: () => this.onLeaveGame() })
+    }
+    items.push({ label: 'Quit', onClick: () => window.close() })
 
     let y = 340
     const rowGap = 46
     for (const item of items) {
-      const row = this.makeMenuRow(54, y, item.label, item.onClick, item.enabled)
+      const row = this.makeMenuRow(54, y, item.label, item.onClick, true, !locked)
       this.layer.add(row)
       y += rowGap
     }
+    const statusRight = 54 + LEFT_PANEL_W - 80
+    let statusY = y + MAIN_STATUS_GAP
+    for (const line of this.mainStatusLines()) {
+      if ('text' in line) {
+        const t = this.makeText(54, statusY, line.text, MAIN_STATUS_FONT_SIZE, MENU.textMuted).setWordWrapWidth(statusRight - 54)
+        this.layer.add(t)
+        statusY += t.height + MAIN_STATUS_LINE_SPACING
+        continue
+      }
+      const label = this.makeText(54, statusY, line.label, MAIN_STATUS_FONT_SIZE, MENU.textMuted)
+      this.layer.add(label)
+      const valueX = 54 + label.width
+      this.mountInput(valueX, statusY, statusRight - valueX, label.height, {
+        value: line.value,
+        selectableText: true,
+        fontSize: MAIN_STATUS_FONT_SIZE,
+      })
+      statusY += label.height + MAIN_STATUS_LINE_SPACING
+    }
   }
 
-  // ───────────────────────────────────────────────────────── START GAME ────
+  private mainStatusLines(): StatusLine[] {
+    const hosting = hostingStatus()
+    if (hosting) {
+      switch (hosting.phase) {
+        case 'starting': return [{ text: 'Starting to host...' }]
+        case 'failed': return [{ text: "Couldn't start hosting. Playing offline." }]
+        case 'listing-lost': return [{ text: 'Lost the server list. Players already in can stay.' }]
+        case 'live': {
+          const lines: StatusLine[] = [{ text: hosting.visibility === 'private' ? 'Hosting privately' : 'Hosting publicly' }]
+          if (hosting.password) lines.push({ label: 'Password: ', value: hosting.password })
+          lines.push({ text: `${hosting.info.players}/${hosting.info.maxPlayers} players` })
+          return lines
+        }
+      }
+    }
+    if (currentRole() === 'client') return [{ text: 'Connected to a hosted game.' }]
+    return this.notice ? [{ text: this.notice }] : []
+  }
+
+  private onLeaveGame() {
+    if (isTransitioning(this.game)) return
+    this.notice = null
+    leaveGame(this.game)
+    this.renderCurrent()
+  }
+
   private static readonly LIST_X = 120
-  private static readonly LIST_Y = 230
+  private static readonly LIST_Y = 190
+  private static readonly LIST_BOTTOM_PAD = 160
   private static readonly LIST_W = 460
   private static readonly LIST_HEADER_H = 60
   private static readonly WORLD_ROW_H = 70
+  private static readonly LIST_SCROLL_GUTTER = 16
+  private static readonly SCROLLBAR_W = 6
+  private static readonly SCROLLBAR_INSET = 10
+  private static readonly SCROLLBAR_MIN_THUMB = 16
+  private static readonly SETTING_ROW_H = 56
+  private static readonly SETTING_ROW_HELP_H = 78
+  private static readonly SETTINGS_FORM_TOP = 160
+  private static readonly SETTINGS_FORM_BOTTOM = 80
+  private static readonly SETTINGS_VISIBLE_ROWS = 3
 
   private worldListHeight(): number {
-    return this.scale.height - MenuScene.LIST_Y - 120
+    const fitsSettings = MenuScene.SETTINGS_FORM_TOP + MenuScene.SETTINGS_FORM_BOTTOM
+      + MenuScene.SETTINGS_VISIBLE_ROWS * MenuScene.SETTING_ROW_HELP_H
+    return Math.max(this.scale.height - MenuScene.LIST_Y - MenuScene.LIST_BOTTOM_PAD, fitsSettings)
   }
 
   private worldListVisibleRows(): number {
@@ -289,7 +414,7 @@ export class MenuScene extends Phaser.Scene {
     const w = this.scale.width
 
     this.layer.add(this.makeBackButton(120, 80, () => this.goto('main')))
-    this.layer.add(this.makeText(120, 130, 'LOAD GAME', 26, MENU.text))
+    this.layer.add(this.makeText(120, 130, 'HOST GAME', 26, MENU.text))
 
     const listX = MenuScene.LIST_X
     const listY = MenuScene.LIST_Y
@@ -309,7 +434,7 @@ export class MenuScene extends Phaser.Scene {
     this.worldListScroll = Math.max(0, Math.min(maxTop, this.worldListScroll))
 
     const rowStartY = listY + MenuScene.LIST_HEADER_H
-    const rowW = listW - 40 - (maxTop > 0 ? 16 : 0)
+    const rowW = listW - 40 - MenuScene.LIST_SCROLL_GUTTER
     for (let i = 0; i < visibleRows; i++) {
       const idx = this.worldListScroll + i
       if (idx >= totalRows) break
@@ -325,18 +450,14 @@ export class MenuScene extends Phaser.Scene {
     }
 
     if (maxTop > 0) {
-      const scrollbarW = 6
-      const trackX = listX + listW - scrollbarW - 10
-      const trackY = rowStartY
-      const trackH = visibleRows * MenuScene.WORLD_ROW_H
-      const track = this.add.graphics()
-      track.fillStyle(MENU.panelLine, 0.5).fillRect(trackX, trackY, scrollbarW, trackH)
-      this.layer.add(track)
-      const thumbH = Math.max(16, trackH * (visibleRows / totalRows))
-      const thumbY = trackY + (this.worldListScroll / maxTop) * (trackH - thumbH)
-      const thumb = this.add.graphics()
-      thumb.fillStyle(MENU.text, 0.9).fillRect(trackX, thumbY, scrollbarW, thumbH)
-      this.layer.add(thumb)
+      this.drawScrollbar(
+        listX + listW - MenuScene.SCROLLBAR_W - MenuScene.SCROLLBAR_INSET,
+        rowStartY,
+        visibleRows * MenuScene.WORLD_ROW_H,
+        this.worldListScroll,
+        maxTop,
+        visibleRows / totalRows,
+      )
     }
 
     const settingsX = listX + listW + 40
@@ -351,7 +472,7 @@ export class MenuScene extends Phaser.Scene {
 
     this.layer.add(this.makeText(settingsX + 20, settingsY + 18, 'WORLD NAME', 14, MENU.accent))
     this.mountInput(settingsX + 20, settingsY + 42, settingsW - 40, 34, {
-      placeholder: 'Untitled World',
+      placeholder: this.defaultWorldName(),
       value: this.draftName,
       onChange: (v) => {
         this.draftName = v
@@ -366,6 +487,7 @@ export class MenuScene extends Phaser.Scene {
       const active = cat.id === this.activeCategory
       const tab = this.makeTab(tabX, tabY, cat.label, active, () => {
         this.activeCategory = cat.id
+        this.settingsScroll = 0
         this.renderCurrent()
       })
       this.layer.add(tab)
@@ -373,7 +495,32 @@ export class MenuScene extends Phaser.Scene {
     }
 
     const activeCat = WORLD_SETTINGS.find(c => c.id === this.activeCategory)!
-    this.renderSettingsForm(activeCat, settingsX + 20, settingsY + 160, settingsW - 40)
+    const formY = settingsY + MenuScene.SETTINGS_FORM_TOP
+    const formH = settingsH - MenuScene.SETTINGS_FORM_TOP - MenuScene.SETTINGS_FORM_BOTTOM
+    this.settingsPanelRect = { x: settingsX, y: settingsY, w: settingsW, h: settingsH }
+    this.renderSettingsForm(
+      activeCat,
+      settingsX + 20,
+      formY,
+      settingsW - 40 - MenuScene.LIST_SCROLL_GUTTER,
+      formH,
+      settingsX + settingsW - MenuScene.SCROLLBAR_W - MenuScene.SCROLLBAR_INSET,
+    )
+
+    const online = this.draftSettings.online as HostVisibility
+    this.layer.add(this.makeText(settingsX + 20, settingsY + settingsH - 96, 'ONLINE', 14, MENU.accent))
+    this.layer.add(this.makeChoice(
+      settingsX + 20,
+      settingsY + settingsH - 66,
+      ONLINE_MODES.map(v => VISIBILITY_LABELS[v]),
+      VISIBILITY_LABELS[online],
+      (label) => {
+        const next = ONLINE_MODES.find(v => VISIBILITY_LABELS[v] === label) ?? 'off'
+        this.draftSettings.online = next
+        if (this.selectedWorldId) setWorldSetting(this.selectedWorldId, 'online', next)
+        this.renderCurrent()
+      },
+    ))
 
     const isNew = this.selectedWorldId === null
     const buttonLabel = isNew ? 'Create World' : 'Load World'
@@ -387,22 +534,49 @@ export class MenuScene extends Phaser.Scene {
     ))
   }
 
-  private renderSettingsForm(cat: SettingCategory, x: number, y: number, w: number) {
-    let rowY = y
-    for (const setting of cat.settings) {
-      // When an existing world is selected, settings are read-only (they
-      // were locked in at creation).
-      const editable = this.selectedWorldId === null
-      this.layer.add(this.makeSettingRow(x, rowY, w, setting, editable))
-      // Row height grows if there's a help subtitle, so the spacing is
-      // consistent whether or not a setting has one.
-      rowY += setting.help ? 78 : 56
-    }
+  private settingRowHeight(setting: SettingDef): number {
+    return setting.help ? MenuScene.SETTING_ROW_HELP_H : MenuScene.SETTING_ROW_H
   }
 
-  // Build one row for a setting. Label on left, control on right.
-  // Help text (if present) is placed well below the label with air between
-  // them — previously it was crammed right under.
+  private settingsTopLimit(settings: SettingDef[], maxH: number): number {
+    let top = settings.length
+    let used = 0
+    while (top > 0 && used + this.settingRowHeight(settings[top - 1]) <= maxH) {
+      top--
+      used += this.settingRowHeight(settings[top])
+    }
+    return top
+  }
+
+  private renderSettingsForm(cat: SettingCategory, x: number, y: number, w: number, maxH: number, scrollbarX: number) {
+    const settings = cat.settings.filter(s => !s.hiddenInForm)
+    this.settingsMaxTop = this.settingsTopLimit(settings, maxH)
+    this.settingsScroll = Math.max(0, Math.min(this.settingsMaxTop, this.settingsScroll))
+    let rowY = y
+    let shown = 0
+    for (let i = this.settingsScroll; i < settings.length; i++) {
+      const setting = settings[i]
+      const rowH = this.settingRowHeight(setting)
+      if (rowY + rowH - y > maxH) break
+      const editable = this.selectedWorldId === null || setting.editableAfterCreate === true
+      this.layer.add(this.makeSettingRow(x, rowY, w, setting, editable))
+      rowY += rowH
+      shown++
+    }
+    if (this.settingsMaxTop > 0) this.drawScrollbar(scrollbarX, y, maxH, this.settingsScroll, this.settingsMaxTop, shown / settings.length)
+  }
+
+  private drawScrollbar(trackX: number, trackY: number, trackH: number, top: number, maxTop: number, visibleFrac: number) {
+    const track = this.add.graphics()
+    track.fillStyle(MENU.panelLine, 0.5).fillRect(trackX, trackY, MenuScene.SCROLLBAR_W, trackH)
+    this.layer.add(track)
+    const thumbH = Math.max(MenuScene.SCROLLBAR_MIN_THUMB, trackH * visibleFrac)
+    const thumbY = trackY + (top / maxTop) * (trackH - thumbH)
+    const thumb = this.add.graphics()
+    thumb.fillStyle(MENU.text, 0.9).fillRect(trackX, thumbY, MenuScene.SCROLLBAR_W, thumbH)
+    this.layer.add(thumb)
+  }
+
   private makeSettingRow(
     x: number, y: number, w: number,
     setting: SettingDef,
@@ -413,7 +587,6 @@ export class MenuScene extends Phaser.Scene {
     c.add(this.makeText(0, 12, setting.label, 20, labelColor))
 
     if (setting.help) {
-      // ~30px gap from the label baseline — the previous 22px felt stacked.
       c.add(this.makeText(0, 46, setting.help, 12, MENU.textMuted))
     }
 
@@ -422,12 +595,15 @@ export class MenuScene extends Phaser.Scene {
       case 'seed': {
         if (editable) {
           this.mountInput(x + controlX, y + 10, 260, 32, {
-            placeholder: 'random',
             value: String(this.draftSettings[setting.id] ?? ''),
             onChange: (v) => { this.draftSettings[setting.id] = v },
           })
         } else {
-          c.add(this.makeText(controlX, 16, String(this.draftSettings[setting.id] || '(random)'), 18, MENU.textMuted))
+          const world = listWorlds().find(wd => wd.id === this.selectedWorldId)
+          this.mountInput(x + controlX, y + 10, 260, 32, {
+            value: String(world?.seedText || world?.worldSeed),
+            selectableText: true,
+          })
         }
         break
       }
@@ -436,6 +612,7 @@ export class MenuScene extends Phaser.Scene {
         c.add(this.makeToggle(controlX, 16, on, (next) => {
           if (!editable) return
           this.draftSettings[setting.id] = next
+          if (this.selectedWorldId) setWorldSetting(this.selectedWorldId, setting.id, next)
           this.renderCurrent()
         }))
         break
@@ -445,46 +622,153 @@ export class MenuScene extends Phaser.Scene {
         c.add(this.makeChoice(controlX, 16, setting.options as readonly string[], value, (next) => {
           if (!editable) return
           this.draftSettings[setting.id] = next
+          if (this.selectedWorldId) setWorldSetting(this.selectedWorldId, setting.id, next)
           this.renderCurrent()
         }))
+        break
+      }
+      case 'text': {
+        this.mountInput(x + controlX, y + 10, 260, 32, editable
+          ? {
+            value: String(this.draftSettings[setting.id] ?? ''),
+            onChange: (v) => {
+              this.draftSettings[setting.id] = v
+              if (this.selectedWorldId) setWorldSetting(this.selectedWorldId, setting.id, v)
+            },
+          }
+          : { value: String(this.draftSettings[setting.id] ?? ''), selectableText: true })
         break
       }
     }
     return c
   }
 
-  // ───────────────────────────────────────────────────────── JOIN GAME ────
   private renderJoin() {
     this.layer.add(this.makeBackButton(120, 80, () => this.goto('main')))
     this.layer.add(this.makeText(120, 130, 'JOIN GAME', 26, MENU.text))
 
-    const centerX = this.scale.width / 2
-    const y = 360
+    const listX = MenuScene.LIST_X
+    const listY = MenuScene.LIST_Y
+    const listW = this.scale.width - listX * 2
+    const listH = this.worldListHeight()
+    const listPanel = this.add.graphics()
+    listPanel.fillStyle(MENU.panel, 1).fillRect(listX, listY, listW, listH)
+    listPanel.lineStyle(2, MENU.panelLine, 1).strokeRect(listX, listY, listW, listH)
+    this.layer.add(listPanel)
+    this.layer.add(this.makeText(listX + 20, listY + 18, 'OPEN GAMES', 16, MENU.accent))
+    this.layer.add(this.makeActionButton(listX + listW - 160, listY + 10, 140, 40, 'Refresh', () => this.refreshRooms()))
 
-    this.layer.add(this.makeText(centerX, y, 'Enter room code', 22, MENU.text).setOrigin(0.5))
-    this.layer.add(this.makeText(centerX, y + 36, 'Ask the host for their code.', 14, MENU.textMuted).setOrigin(0.5))
+    const rowStartY = listY + MenuScene.LIST_HEADER_H
+    const rowW = listW - 40 - MenuScene.LIST_SCROLL_GUTTER
+    if (this.rooms === null) {
+      this.layer.add(this.makeText(listX + 20, rowStartY, 'Looking for games...', 16, MENU.textMuted))
+    } else if (this.rooms.length === 0) {
+      this.layer.add(this.makeText(listX + 20, rowStartY, 'No open games right now.', 16, MENU.textMuted))
+    } else {
+      const visibleRows = this.worldListVisibleRows()
+      const maxTop = Math.max(0, this.rooms.length - visibleRows)
+      this.roomScroll = Math.max(0, Math.min(maxTop, this.roomScroll))
+      for (let i = 0; i < visibleRows; i++) {
+        const room = this.rooms[this.roomScroll + i]
+        if (!room) break
+        this.layer.add(this.makeRoomRow(listX + 20, rowStartY + i * MenuScene.WORLD_ROW_H, rowW, room))
+      }
+      if (maxTop > 0) {
+        this.drawScrollbar(
+          listX + listW - MenuScene.SCROLLBAR_W - MenuScene.SCROLLBAR_INSET,
+          rowStartY,
+          visibleRows * MenuScene.WORLD_ROW_H,
+          this.roomScroll,
+          maxTop,
+          visibleRows / this.rooms.length,
+        )
+      }
+    }
 
-    let codeValue = ''
-    this.mountInput(centerX - 200, y + 70, 400, 44, {
-      placeholder: 'prairie-4829',
-      value: '',
-      onChange: (v) => { codeValue = v },
-      center: true,
-      big: true,
-    })
-
-    this.layer.add(this.makeActionButton(
-      centerX - 110, y + 150, 220, 52,
-      'Join',
-      () => this.onJoin(codeValue),
-    ))
-
-    this.layer.add(this.makeText(centerX, y + 240,
-      'Multiplayer connection is wired in the next pass.', 14, MENU.textMuted,
-    ).setOrigin(0.5))
+    const footY = listY + listH + 24
+    const pending = this.pendingRoom
+    if (pending) {
+      this.layer.add(this.makeText(listX, footY + 10, `Password for ${pending.name}`, 18, MENU.text))
+      this.mountInput(listX + 300, footY, 220, 44, {
+        placeholder: 'Password',
+        value: this.joinPassword,
+        onChange: (v) => { this.joinPassword = v },
+        onSubmit: () => this.startJoin(pending, this.joinPassword),
+        center: true,
+        big: true,
+      })
+      this.layer.add(this.makeActionButton(listX + 540, footY - 4, 160, 52, 'Join', () => this.startJoin(pending, this.joinPassword)))
+    } else if (this.joinStatus) {
+      this.layer.add(this.makeText(listX, footY + 10, this.joinStatus, 18, MENU.textMuted))
+    }
   }
 
-  // ─────────────────────────────────────────────────────────── OPTIONS ────
+  private makeRoomRow(x: number, y: number, w: number, room: RoomListing): Phaser.GameObjects.Container {
+    const c = this.add.container(x, y)
+    const h = 60
+    const selected = this.pendingRoom?.roomId === room.roomId
+    const full = room.players >= room.maxPlayers
+    const g = this.add.graphics()
+    g.fillStyle(selected ? MENU.accent : MENU.panelLine, selected ? 0.35 : 0.5).fillRect(0, 0, w, h)
+    g.lineStyle(2, selected ? MENU.accent : MENU.panelLine, 1).strokeRect(0, 0, w, h)
+    c.add(g)
+    c.add(this.makeText(12, 6, room.name, 20, full ? MENU.textMuted : MENU.text))
+    const tags = [`host: ${room.hostName}`, `${room.players}/${room.maxPlayers}`]
+    if (room.locked) tags.push('locked')
+    if (full) tags.push('full')
+    c.add(this.makeText(12, 32, tags.join(' · '), 12, MENU.textMuted))
+    g.setInteractive(new Phaser.Geom.Rectangle(0, 0, w, h), Phaser.Geom.Rectangle.Contains)
+    g.on('pointerup', () => this.onRoomClicked(room))
+    return c
+  }
+
+  private onRoomClicked(room: RoomListing) {
+    if (room.players >= room.maxPlayers) {
+      this.pendingRoom = null
+      this.joinStatus = 'That game is full.'
+      this.renderCurrent()
+      return
+    }
+    if (room.locked) {
+      this.pendingRoom = room
+      this.joinPassword = ''
+      this.joinStatus = null
+      this.renderCurrent()
+      return
+    }
+    this.startJoin(room, null)
+  }
+
+  private startJoin(room: RoomListing, password: string | null) {
+    if (isTransitioning(this.game)) return
+    this.pendingRoom = null
+    this.joinStatus = `Connecting to ${room.name}...`
+    this.renderCurrent()
+    void joinRoom(this.game, room, password, (message) => {
+      if (!this.sys.isActive()) return
+      this.joinStatus = message
+      if (this.screen === 'join') this.renderCurrent()
+    })
+  }
+
+  private refreshRooms() {
+    this.rooms = null
+    this.pendingRoom = null
+    this.joinStatus = null
+    this.renderCurrent()
+    relayLobby.list().then((rooms) => {
+      if (!this.sys.isActive() || this.screen !== 'join') return
+      this.rooms = rooms
+      this.renderCurrent()
+    }).catch((e) => {
+      console.error('room list failed:', e)
+      if (!this.sys.isActive() || this.screen !== 'join') return
+      this.rooms = []
+      this.joinStatus = "Couldn't reach the server list."
+      this.renderCurrent()
+    })
+  }
+
   private renderOptions() {
     this.layer.add(this.makeBackButton(120, 80, () => this.goto('main')))
     this.layer.add(this.makeText(120, 130, 'OPTIONS', 26, MENU.text))
@@ -492,100 +776,93 @@ export class MenuScene extends Phaser.Scene {
       18, MENU.textMuted))
   }
 
-  //   • Load World             → destroy preview Overworld, restore slot, boot fresh
-  //   • Create World (changed) → destroy preview Overworld, populate state, boot fresh
-  //   • Create World (unchanged from preview) → promote the preview in place
+  private renderNamePrompt() {
+    const w = this.scale.width
+    const h = this.scale.height
+
+    this.renderMain(true)
+
+    const panelW = 560
+    const panelH = 200
+    const panelX = w / 2 - panelW / 2
+    const panelY = h / 2 - panelH / 2
+    const bgPanel = this.add.graphics()
+    bgPanel.fillStyle(MENU.panel, 1).fillRect(panelX, panelY, panelW, panelH)
+    bgPanel.lineStyle(2, MENU.panelLine, 1).strokeRect(panelX, panelY, panelW, panelH)
+    this.promptLayer.add(bgPanel)
+
+    const promptY = h / 2 - 60
+    this.promptLayer.add(this.makeText(w / 2, promptY, 'ENTER YOUR NAME', 32, MENU.accent).setOrigin(0.5, 0.5))
+
+    const inputW = 400
+    const inputH = 48
+    const inputX = w / 2 - inputW / 2
+    const inputY = promptY + 40
+
+    let draft = ''
+    this.mountInput(inputX, inputY, inputW, inputH, {
+      placeholder: DEFAULT_PLAYER_NAME,
+      value: '',
+      center: true,
+      big: true,
+      layer: this.promptLayer,
+      onChange: (v) => { draft = v },
+      onSubmit: () => {
+        const name = draft.trim()
+        if (!name || isTransitioning(this.game)) {
+          this.domRoot.querySelector('input')?.focus()
+          return
+        }
+        setPlayerName(name)
+        dismissMenuOverlay(this.game, this.promptCamera, () => {
+          this.screen = 'main'
+          this.renderCurrent()
+        })
+      },
+    })
+    this.domRoot.querySelector('input')?.focus()
+
+    this.promptLayer.add(this.makeText(w / 2, inputY + inputH + 20, 'Press Enter to continue', 14, MENU.textMuted).setOrigin(0.5, 0))
+  }
+
   private onStartWorld() {
-    const sm = this.scene
-    const anyState = state as unknown as Record<string, unknown>
+    if (isTransitioning(this.game)) return
+
+    const visibility = this.draftSettings.online as HostVisibility
+    const password = String(this.draftSettings.password)
+    if (currentRole() === 'client') endSession()
+    const hosting = hostingStatus()
+    const resumingHosted = hosting !== null && this.selectedWorldId !== null && this.selectedWorldId === localState.currentSlotId
+    if (visibility === 'off') setOffline(this.game)
+    else if (!resumingHosted || hosting?.visibility !== visibility || hosting.password !== hostPassword(visibility, password)) stopHostingBehindMenu(this.game)
+    const hostWhenReady = (worldName: string) => () => {
+      if (visibility !== 'off' && !hostingStatus()) void beginHosting(worldName, visibility, password)
+    }
 
     if (this.selectedWorldId !== null) {
-      const loaded = loadWorld(this.selectedWorldId)
-      if (!loaded) return
-      if (loaded.hadSnapshot) {
-        state.worldSeed = loaded.slot.worldSeed
-      } else {
-        populateInitialState(loaded.slot.worldSeed, loaded.slot.settings)
-      }
-      anyState.currentSlotId = loaded.slot.id
-      anyState.menuPreview = false
-      anyState.pausedSlotId = null
-      this.restartOverworld()
+      const world = listWorlds().find(wd => wd.id === this.selectedWorldId)
+      playWorld(this.game, this.selectedWorldId, hostWhenReady(world?.name ?? this.draftName))
       return
     }
 
     const draft = resolveSettings(this.draftSettings)
-    const previewSettings = anyState.previewSettings as WorldSettings | undefined
-    const previewSeed = anyState.previewSeed as number | undefined
-    const sameAsPreview = !!previewSettings
-      && JSON.stringify(draft) === JSON.stringify(previewSettings)
-    const inPreview = !!anyState.menuPreview
-      && sm.isActive('Overworld')
-      && previewSeed !== undefined
-
-    if (inPreview && sameAsPreview) {
-      const seedText = String(draft.seed ?? '')
-      const slot = createWorld({
-        name: this.draftName.trim() || seedText || 'Untitled World',
-        seedText,
-        worldSeed: previewSeed!,
-        settings: draft,
-      })
-      anyState.currentSlotId = slot.id
-      this.promoteBackgroundToGame()
-      return
-    }
-
     const seedText = String(draft.seed ?? '')
-    const worldSeed = seedToInt(seedText)
-    const slot = createWorld({
-      name: this.draftName.trim() || seedText || 'Untitled World',
-      seedText,
-      worldSeed,
-      settings: draft,
-    })
-    populateInitialState(worldSeed, draft)
-    anyState.currentSlotId = slot.id
-    anyState.menuPreview = false
-    anyState.pausedSlotId = null
-    this.restartOverworld()
+    const name = this.draftName.trim() || this.defaultWorldName()
+    loadIntoOverworld(this.game, () => {
+      const worldSeed = seedToInt(seedText)
+      const slot = createWorld({ name, seedText, worldSeed, settings: draft })
+      populateInitialState(worldSeed, draft)
+      sharedState.worldName = name
+      localState.currentSlotId = slot.id
+      return true
+    }, hostWhenReady(name))
   }
 
-  // Destroy the current Overworld scene instance and boot a fresh one in its
-  // place. Textures, bitmap fonts, and decoded spritesheets stay in the global
-  // TextureManager — only the scene instance is recycled. This is what makes
-  // load/create-with-changed-settings fast: no browser reload, no re-parsing
-  // the JS bundle, no asset re-decode. Fresh instance means every private
-  // field starts at its declared initial value, so stale pointers from the
-  // preview world never leak into the loaded world.
-  private restartOverworld() {
-    const sm = this.game.scene
-    sm.remove('UI')
-    sm.remove('Interior')
-    sm.remove('Overworld')
-    sm.add('Interior', Interior, false)
-    sm.add('Overworld', Overworld, true)
-    sm.add('UI', UI, true)
-    this.scene.stop('MenuScene')
-  }
-
-  private onJoin(code: string) {
-    // Networking lives in the next pass. For now, log the intent so the
-    // menu wiring can be tested without the transport.
-    const trimmed = code.trim()
-    if (!trimmed) {
-      console.log('[join] empty room code')
-      return
-    }
-    console.log(`[join] would connect to room "${trimmed}"`)
-  }
-
-  // ─────────────────────────────────────── primitive UI helpers ────────
   private makeText(x: number, y: number, text: string, size: number, color: number, fontFamily: string = 'Polaris') {
     const t = this.add.text(x, y, text, {
       fontFamily,
       fontSize: `${size}px`,
-      color: `#${color.toString(16).padStart(6, '0')}`,
+      color: hexColor(color),
     })
     return t
   }
@@ -595,12 +872,13 @@ export class MenuScene extends Phaser.Scene {
     label: string,
     onClick: () => void,
     enabled = true,
+    interactive = true,
   ): Phaser.GameObjects.Container {
     const c = this.add.container(x, y)
     const color = enabled ? MENU.text : MENU.textMuted
-    const text = this.makeText(0, 0, label, 22, color)
+    const text = this.makeText(0, 0, label, MENU_ROW_FONT_SIZE, color)
     c.add(text)
-    if (!enabled) return c
+    if (!enabled || !interactive) return c
 
     const colt = this.add.sprite(text.width + 12, text.height / 2 + 3, 'item_colt')
       .setScale(2)
@@ -613,11 +891,11 @@ export class MenuScene extends Phaser.Scene {
 
     text.setInteractive({ useHandCursor: true })
     text.on('pointerover', () => {
-      text.setColor(`#${MENU.accent.toString(16).padStart(6, '0')}`)
+      text.setColor(hexColor(MENU.accent))
       colt.setVisible(true)
     })
     text.on('pointerout', () => {
-      text.setColor(`#${color.toString(16).padStart(6, '0')}`)
+      text.setColor(hexColor(color))
       colt.setVisible(false)
     })
     text.on('pointerup', onClick)
@@ -629,8 +907,8 @@ export class MenuScene extends Phaser.Scene {
     const text = this.makeText(0, 0, '< back', 18, MENU.textMuted)
     c.add(text)
     text.setInteractive({ useHandCursor: true })
-    text.on('pointerover', () => text.setColor(`#${MENU.accent.toString(16).padStart(6, '0')}`))
-    text.on('pointerout',  () => text.setColor(`#${MENU.textMuted.toString(16).padStart(6, '0')}`))
+    text.on('pointerover', () => text.setColor(hexColor(MENU.accent)))
+    text.on('pointerout',  () => text.setColor(hexColor(MENU.textMuted)))
     text.on('pointerup',   onClick)
     return c
   }
@@ -705,13 +983,11 @@ export class MenuScene extends Phaser.Scene {
     }
     redraw(false)
     c.add(g)
-    // Properly center the label — the previous -12 offset was leftover from
-    // an earlier font-metric experiment and made the text sit above center.
     const text = this.makeText(w / 2, h / 2, label, 20, MENU.text).setOrigin(0.5)
     c.add(text)
     g.setInteractive(new Phaser.Geom.Rectangle(0, 0, w, h), Phaser.Geom.Rectangle.Contains)
-    g.on('pointerover', () => { redraw(true); text.setColor(`#${MENU.bg.toString(16).padStart(6, '0')}`) })
-    g.on('pointerout',  () => { redraw(false); text.setColor(`#${MENU.text.toString(16).padStart(6, '0')}`) })
+    g.on('pointerover', () => { redraw(true); text.setColor(hexColor(MENU.bg)) })
+    g.on('pointerout',  () => { redraw(false); text.setColor(hexColor(MENU.text)) })
     g.on('pointerup', onClick)
     return c
   }
@@ -724,7 +1000,7 @@ export class MenuScene extends Phaser.Scene {
     g.lineStyle(2, selected ? MENU.accent : MENU.panelLine, 1).strokeRect(0, 0, w, h)
     c.add(g)
     c.add(this.makeText(12, 6, world.name, 20, MENU.text))
-    const sub = `seed: ${world.seedText || '(random)'}   ·   ${timeAgo(world.lastPlayedAt)}`
+    const sub = `seed: ${world.seedText || world.worldSeed} · ${timeAgo(world.lastPlayedAt)}`
     c.add(this.makeText(12, 32, sub, 12, MENU.textMuted))
 
     const armed = this.confirmDeleteId === world.id
@@ -733,8 +1009,8 @@ export class MenuScene extends Phaser.Scene {
       : this.makeText(w - 20, 6, '×', 20, MENU.textMuted)
     del.setInteractive({ useHandCursor: true })
     if (!armed) {
-      del.on('pointerover', () => del.setColor(`#${MENU.danger.toString(16).padStart(6, '0')}`))
-      del.on('pointerout',  () => del.setColor(`#${MENU.textMuted.toString(16).padStart(6, '0')}`))
+      del.on('pointerover', () => del.setColor(hexColor(MENU.danger)))
+      del.on('pointerout',  () => del.setColor(hexColor(MENU.textMuted)))
     }
     del.on('pointerup', (_p: Phaser.Input.Pointer, _lx: number, _ly: number, ev: Phaser.Types.Input.EventData) => {
       ev.stopPropagation()
@@ -751,13 +1027,21 @@ export class MenuScene extends Phaser.Scene {
 
     g.setInteractive(new Phaser.Geom.Rectangle(0, 0, w, h), Phaser.Geom.Rectangle.Contains)
     g.on('pointerup', () => {
-      this.selectedWorldId = world.id
-      this.confirmDeleteId = null
-      this.draftSettings = resolveSettings(world.settings)
-      this.draftName = world.name
+      this.selectWorld(world)
       this.renderCurrent()
     })
     return c
+  }
+
+  private defaultWorldName(): string {
+    return `${getPlayerName() || DEFAULT_PLAYER_NAME}'s World`
+  }
+
+  private selectWorld(world: WorldSlot) {
+    this.selectedWorldId = world.id
+    this.confirmDeleteId = null
+    this.draftSettings = resolveSettings(world.settings)
+    this.draftName = world.name
   }
 
   private makeNewWorldRow(x: number, y: number, w: number, selected: boolean): Phaser.GameObjects.Container {
@@ -778,27 +1062,40 @@ export class MenuScene extends Phaser.Scene {
     return c
   }
 
-  // ───────────────────────────────── HTML input overlay helper ────
   private mountInput(x: number, y: number, w: number, h: number, opts: {
     placeholder?: string
     value?: string
-    onChange: (v: string) => void
+    onChange?: (v: string) => void
     onSubmit?: () => void
     center?: boolean
     big?: boolean
+    layer?: Phaser.GameObjects.Container
+    selectableText?: boolean
+    fontSize?: number
   }) {
-    // The DOM layer is sized to viewport, but the game canvas may be scaled.
-    // Convert game-coord position to the equivalent CSS pixel position on
-    // the canvas's bounding box.
     const canvas = this.game.canvas
     const rect = canvas.getBoundingClientRect()
     const sx = rect.width / this.scale.width
     const sy = rect.height / this.scale.height
 
+    const target = opts.layer ?? this.layer
+    if (!opts.selectableText) {
+      const box = this.add.graphics()
+      box.fillStyle(MENU.panelLine, 1).fillRect(x, y, w, h)
+      box.lineStyle(2, MENU.inputLine, 1).strokeRect(x, y, w, h)
+      target.add(box)
+    }
+
+    const fontSize = opts.fontSize ?? (opts.big ? 24 : 18)
+    const hint = opts.center
+      ? this.makeText(x + w / 2, y + h / 2, opts.placeholder ?? '', fontSize, MENU.textMuted).setOrigin(0.5, 0.5)
+      : this.makeText(x + 12, y + h / 2, opts.placeholder ?? '', fontSize, MENU.textMuted).setOrigin(0, 0.5)
+    target.add(hint)
+
     const input = document.createElement('input')
     input.type = 'text'
-    input.placeholder = opts.placeholder ?? ''
     input.value = opts.value ?? ''
+    hint.setVisible(input.value === '')
     input.style.cssText = [
       'position:absolute',
       `left:${Math.round(rect.left + x * sx)}px`,
@@ -806,22 +1103,41 @@ export class MenuScene extends Phaser.Scene {
       `width:${Math.round(w * sx)}px`,
       `height:${Math.round(h * sy)}px`,
       'pointer-events:auto',
-      'background:#4A3F30',
-      'color:#F5F0E1',
-      'border:2px solid #6A5F40',
+      'cursor:none',
+      'background:transparent',
+      `color:${hexColor(opts.selectableText ? MENU.textMuted : MENU.text)}`,
+      'border:2px solid transparent',
       'outline:none',
-      'padding:0 10px',
-      `font-size:${Math.round((opts.big ? 24 : 18) * sy)}px`,
+      opts.selectableText ? 'padding:0' : 'padding:0 10px',
+      `font-size:${Math.round(fontSize * sy)}px`,
       'font-family:Polaris, sans-serif',
       opts.center ? 'text-align:center' : '',
       'box-sizing:border-box',
     ].filter(Boolean).join(';')
-    input.addEventListener('input', () => opts.onChange(input.value))
+    input.readOnly = opts.selectableText === true
+    input.addEventListener('input', () => {
+      hint.setVisible(input.value === '')
+      opts.onChange?.(input.value)
+    })
     input.addEventListener('keydown', (e) => {
       e.stopPropagation()
       if (e.key === 'Enter' && opts.onSubmit) { e.preventDefault(); input.blur(); opts.onSubmit() }
     })
     input.addEventListener('keyup', (e) => e.stopPropagation())
+    input.addEventListener('mouseenter', () => { this.overTextInput = true })
+    input.addEventListener('mouseleave', () => { this.overTextInput = false })
+    input.addEventListener('mousemove', (e) => {
+      const r = canvas.getBoundingClientRect()
+      this.menuCursor?.setPosition((e.clientX - r.left) / sx, (e.clientY - r.top) / sy)
+      const el = this.textCursorEl
+      if (!el) return
+      const cw = el.width * MENU_CURSOR_SCALE * sx
+      const ch = el.height * MENU_CURSOR_SCALE * sy
+      el.style.width = `${cw}px`
+      el.style.height = `${ch}px`
+      el.style.left = `${e.clientX - cw / 2}px`
+      el.style.top = `${e.clientY - ch / 2}px`
+    })
     this.domRoot.appendChild(input)
   }
 }

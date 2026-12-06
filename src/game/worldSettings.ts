@@ -12,34 +12,38 @@
 //   • The resolver (`resolveSettings`) fills in defaults for any missing keys,
 //     so old save files load cleanly after a new setting is added.
 
-export type SettingType = 'seed' | 'toggle' | 'choice'
+export type SettingType = 'seed' | 'toggle' | 'choice' | 'text'
 
-export interface ChoiceSettingDef {
+interface BaseSettingDef {
   id: string
   label: string
+  help?: string
+  editableAfterCreate?: boolean
+  hiddenInForm?: boolean
+}
+
+export interface ChoiceSettingDef extends BaseSettingDef {
   type: 'choice'
   default: string
   options: readonly string[]
-  help?: string
 }
 
-export interface ToggleSettingDef {
-  id: string
-  label: string
+export interface ToggleSettingDef extends BaseSettingDef {
   type: 'toggle'
   default: boolean
-  help?: string
 }
 
-export interface SeedSettingDef {
-  id: string
-  label: string
+export interface SeedSettingDef extends BaseSettingDef {
   type: 'seed'
-  default: string          // '' means "roll a random seed on create"
-  help?: string
+  default: string
 }
 
-export type SettingDef = ChoiceSettingDef | ToggleSettingDef | SeedSettingDef
+export interface TextSettingDef extends BaseSettingDef {
+  type: 'text'
+  default: string
+}
+
+export type SettingDef = ChoiceSettingDef | ToggleSettingDef | SeedSettingDef | TextSettingDef
 
 export interface SettingCategory {
   id: string
@@ -52,6 +56,8 @@ export interface SettingCategory {
 export const DENSITY   = ['none', 'few', 'default', 'lots', 'tons'] as const
 export const FREQUENCY = ['none', 'rare', 'default', 'often', 'relentless'] as const
 export const SIZE      = ['small', 'medium', 'large'] as const
+export const ONLINE_MODES = ['off', 'public', 'private'] as const
+export type HostVisibility = typeof ONLINE_MODES[number]
 
 // Numeric multipliers each bucket maps to. gen.ts multiplies its base density
 // or frequency by this — so a setting's effect is a single table lookup, not a
@@ -76,8 +82,11 @@ export const WORLD_SETTINGS: SettingCategory[] = [
         help: 'Leave blank for a random seed.' },
       { id: 'size', label: 'World Size', type: 'choice', default: 'medium',
         options: SIZE },
-      { id: 'openToFriends', label: 'Open to Friends', type: 'toggle', default: false,
-        help: 'If on, generates a room code your friends can join with.' },
+      { id: 'deathChest', label: 'Death Chest', type: 'toggle', default: true, editableAfterCreate: true,
+        help: 'If on, your items are left in a chest at your grave.' },
+      { id: 'online', label: 'Online', type: 'choice', default: 'off', options: ONLINE_MODES, editableAfterCreate: true, hiddenInForm: true },
+      { id: 'password', label: 'Password', type: 'text', default: '', editableAfterCreate: true },
+
     ],
   },
   {
@@ -93,8 +102,8 @@ export const WORLD_SETTINGS: SettingCategory[] = [
     id: 'enemies',
     label: 'Enemies',
     settings: [
-      { id: 'peaceful', label: 'Peaceful Mode', type: 'toggle', default: false,
-        help: 'No enemies spawn at all.' },
+      { id: 'peaceful', label: 'Peaceful Mode', type: 'toggle', default: false, editableAfterCreate: true,
+        help: 'Affects violent story events.' },
       { id: 'bandits',  label: 'Bandits',  type: 'choice', default: 'default', options: FREQUENCY },
       { id: 'coyotes',  label: 'Coyotes',  type: 'choice', default: 'default', options: FREQUENCY },
     ],
@@ -119,8 +128,11 @@ export function resolveSettings(partial?: Partial<WorldSettings>): WorldSettings
 
 // Hash a string seed to a 32-bit int for mulberry32-style RNGs. Empty string
 // -> a random 32-bit int (so "" means "roll one for me" at create time).
+const MAX_SEED = 0xFFFFFFFF
+
 export function seedToInt(seed: string): number {
-  if (!seed) return (Math.random() * 0xFFFFFFFF) >>> 0
+  if (!seed) return crypto.getRandomValues(new Uint32Array(1))[0]
+  if (/^\d+$/.test(seed) && Number(seed) <= MAX_SEED) return Number(seed)
   let h = 2166136261 >>> 0
   for (let i = 0; i < seed.length; i++) {
     h ^= seed.charCodeAt(i)

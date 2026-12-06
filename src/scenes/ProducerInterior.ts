@@ -1,19 +1,11 @@
 import Phaser from 'phaser'
 import { COLORS } from '../colors'
-import { BUILDINGS, state, getEffectiveTickMs, getPlotSlotCap, type BuiltType } from '../game/state'
-import { type SlotBinding } from '../ui/SlotBinding'
-import { makeSlotImage, makeProducerOutputBinding } from '../ui/slotFactory'
+import { BUILDINGS, state, getEffectiveTickMs, type BuiltType, type PlotState } from '../game/state'
+import { bindSlot, makeSlotImage } from '../ui/slotFactory'
 import { outlineIcon } from '../ui/iconOutline'
 import type { SlotVisual } from './InteriorTypes'
-import type { UI } from './UI'
-
-// ---------------------------------------------------------------------------
-// ProducerInterior — mill / well. A simple "building → arrow → output slot"
-// layout. No panel — the parent Interior scene provides the frame.
-// ---------------------------------------------------------------------------
 
 export interface ProducerInteriorHandle {
-  bindings: SlotBinding[]
   slotVisuals: SlotVisual[]
   update: () => void
 }
@@ -21,15 +13,14 @@ export interface ProducerInteriorHandle {
 export function buildProducerInterior(
   scene: Phaser.Scene,
   buildingType: BuiltType,
-  plotIndex: number,
+  plot: PlotState,
   centerX: number,
   centerY: number,
-  onSlotShiftClick: (binding: SlotBinding) => void,
   container?: Phaser.GameObjects.Container,
 ): ProducerInteriorHandle {
   const def = BUILDINGS[buildingType]
   if (!def.producesItem) {
-    return { bindings: [], slotVisuals: [], update: () => {} }
+    return { slotVisuals: [], update: () => {} }
   }
 
   const SLOT = 48
@@ -47,40 +38,18 @@ export function buildProducerInterior(
   const producerArrow = scene.add.sprite(arrowX, centerY, 'arrow_right').setScale(2)
   container?.add([buildingSlotBg, buildingSprite, producerArrow])
 
-  // output slot
-  const getStack = () => state.plots[plotIndex].output
+  const getStack = () => plot.output
   const slotImg = makeSlotImage(scene, { x: outputX, y: centerY, peek: getStack, tooltipOffsetY: -38 })
   container?.add(slotImg)
-  const setStack = (s: typeof state.plots[number]['output']) => { state.plots[plotIndex].output = s }
   const slotVisual: SlotVisual = {
     x: outputX, y: centerY, getStack,
     icon: null, count: null, lastType: null, lastCount: 0,
     container,
   }
-
-  const binding = makeProducerOutputBinding(
-    { x: outputX, y: centerY },
-    def.producesItem,
-    getStack,
-    setStack,
-    { onChange: () => {} },
-    (t) => getPlotSlotCap(state.plots[plotIndex], t as any),
-  )
-
-  const ui = scene.scene.get('UI') as UI
-  ui.getDragController().register(binding)
-
-  slotImg.on('pointerdown', (p: Phaser.Input.Pointer) => {
-    if ((p.event as MouseEvent).shiftKey) {
-      onSlotShiftClick(binding)
-      return
-    }
-    ui.getDragController().handleSlotClick(binding, p)
-  })
+  bindSlot(scene, slotImg, { container: { kind: 'plot-output', plotId: plot.id }, index: 0 })
 
   const update = () => {
     if (!def.itemTickMs) return
-    const plot = state.plots[plotIndex]
     const effectiveMs = getEffectiveTickMs(def.itemTickMs, plot.level)
     const frac = ((state.gameTime - plot.lastItemTickAt) % effectiveMs) / effectiveMs
     const r = Math.floor(Phaser.Math.Linear(0x55, 0xFF, frac))
@@ -89,5 +58,5 @@ export function buildProducerInterior(
     producerArrow.setTint((r << 16) | (g << 8) | b)
   }
 
-  return { bindings: [binding], slotVisuals: [slotVisual], update }
+  return { slotVisuals: [slotVisual], update }
 }

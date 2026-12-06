@@ -1,5 +1,6 @@
 import Phaser from 'phaser'
 import { COLORS, FONT } from '../colors'
+import { localRoomScene } from '../game/rooms'
 
 interface DialogueOption {
   label: string
@@ -133,8 +134,9 @@ export class DialogueBox {
   }
 
   private setWorldInputEnabled(enabled: boolean) {
-    for (const key of ['Overworld', 'Interior']) {
-      const s = this.scene.scene.get(key)
+    const room = localRoomScene(this.scene.game)
+    const scenes = [this.scene.scene.get('Overworld'), this.scene.scene.get('Interior'), room]
+    for (const s of scenes) {
       if (!s) continue
       s.input.enabled = enabled
       const kb = s.input.keyboard

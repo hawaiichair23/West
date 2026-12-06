@@ -1,29 +1,32 @@
-export interface Coyote {
-  x: number
-  y: number
-  vx: number
-  vy: number
+import type { EntityId } from '../game/sharedState'
+import { steerToward, type Mover } from './sightline'
+import { homeFocus, nearestTarget, type AiFocus, type AiTarget } from '../game/aiTargets'
+
+const COYOTE_STEER_PROBE = 28
+
+export interface Coyote extends Mover {
+  id: EntityId
   facingRight: boolean
   facingLockedUntil: number
   state: 'roam' | 'lunge' | 'retreat'
-  locusAngle: number   // angle on the standoff ring where it currently orbits
-  locusInit: boolean   // false until the first orbit spot is chosen
-  nextOrbitAt: number  // gameTime ms to step the angle clockwise
-  locusX: number       // derived ring point (player + locusAngle), the roam center
+  locusAngle: number
+  locusInit: boolean
+  nextOrbitAt: number
+  locusX: number
   locusY: number
-  targetX: number      // current short-range wander target near the locus
+  targetX: number
   targetY: number
-  paceLeft: boolean    // which way the next roam pace leg goes
-  rage: number         // 0..1, builds while roaming; shrinks the standoff ring
-  stuckFrames: number  // consecutive frames blocked while trying to move
-  slowFrames: number   // consecutive frames moving far slower than intended
-  orbitDir: 1 | -1     // orbit direction; flips when the circle path is obstructed
-  lastBiteAt: number   // gameTime ms of last bite, for cooldown
-  homeX: number        // territory anchor; roams here when the player is safe
+  paceLeft: boolean
+  rage: number
+  stuckFrames: number
+  slowFrames: number
+  orbitDir: 1 | -1
+  lastBiteAt: number
+  homeX: number
   homeY: number
-  health: number       // remaining hit points; coyote despawns at <= 0
-  hurtUntil: number    // gameTime ms until which the hit (red) flash shows
-  knockbackUntil: number // gameTime ms until which AI movement yields to knockback
+  health: number
+  hurtUntil: number
+  knockbackUntil: number
   dying: boolean
 }
 
@@ -114,9 +117,11 @@ export function getCoyoteRopePull(
   return { vx: (dx / dist) * pull, vy: (dy / dist) * pull }
 }
 
-export function createCoyote(x: number, y: number): Coyote {
+export function createCoyote(id: EntityId, x: number, y: number): Coyote {
   return {
+    id,
     x, y, vx: 0, vy: 0,
+    steerSide: 1,
     facingRight: true, facingLockedUntil: 0,
     state: 'roam',
     locusAngle: 0, locusInit: false, nextOrbitAt: 0,
@@ -145,8 +150,8 @@ function deriveLocus(c: Coyote, player: { x: number; y: number }, mounted: boole
   c.locusY = player.y + Math.sin(c.locusAngle) * STANDOFF_RADIUS_Y * shrink * mult
 }
 
-function scheduleOrbit(c: Coyote, now: number) {
-  c.nextOrbitAt = now + ORBIT_MIN_MS + Math.random() * (ORBIT_MAX_MS - ORBIT_MIN_MS)
+function scheduleOrbit(c: Coyote, now: number, rng: () => number) {
+  c.nextOrbitAt = now + ORBIT_MIN_MS + rng() * (ORBIT_MAX_MS - ORBIT_MIN_MS)
 }
 
 function pickTarget(c: Coyote) {
@@ -158,24 +163,21 @@ function pickTarget(c: Coyote) {
 }
 
 export function updateCoyotes(
-  coyotes: Coyote[],
+  coyotes: Iterable<Coyote>,
   dt: number,
   gameTime: number,
   collidesAt: (px: number, py: number) => boolean,
-  player: { x: number; y: number },
-  tetherFor: (index: number) => { x: number; y: number } | null,
-  playerMounted: boolean,
-  playerSafe: boolean,
+  targets: readonly AiTarget[],
+  tetherFor: (coyote: Coyote) => { x: number; y: number } | null,
+  rng: () => number,
 ) {
   const step = dt / 1000
-  for (let ci = 0; ci < coyotes.length; ci++) {
-    const c = coyotes[ci]
-
+  for (const c of coyotes) {
     if (c.dying) continue
+    const player: AiFocus = nearestTarget(targets, c.x, c.y) ?? homeFocus(c.homeX, c.homeY)
+    const playerMounted = player.mounted
+    const playerSafe = player.safe
 
-    // Knockback window: skip AI steering entirely and just carry the impulse
-    // velocity (set by the hit) into position, so the coyote is visibly shoved
-    // back before its AI resumes.
     if (gameTime < c.knockbackUntil) {
       const nx = c.x + c.vx * step
       if (!collidesAt(nx, c.y)) c.x = nx
@@ -184,12 +186,7 @@ export function updateCoyotes(
       continue
     }
 
-
-
-    // Roped: the coyote fights the leash like a wild honse — it bolts away from
-    // the player, and the rope pull is ADDED on top (not replacing it). The
-    // tension is what strains the rope and drags whatever's on the other end.
-    const tether = tetherFor(ci)
+    const tether = tetherFor(c)
     if (tether) {
       const fdx = c.x - player.x
       const fdy = c.y - player.y
@@ -217,7 +214,6 @@ export function updateCoyotes(
         const ny = c.y + vy * step
         if (!collidesAt(c.x, ny)) c.y = ny
       }
-      // hard leash cap: never past ROPED_LEASH_MAX from the tether
       const rx = c.x - tether.x
       const ry = c.y - tether.y
       const dsq = rx * rx + ry * ry
@@ -230,8 +226,6 @@ export function updateCoyotes(
       continue
     }
 
-    // When the player is in a safe zone, the coyote ignores them and roams its
-    // own territory — orbit/roam around home instead of the player.
     const anchor = playerSafe ? { x: c.homeX, y: c.homeY } : player
     if (playerSafe && c.state !== 'roam') {
       c.state = 'roam'
@@ -242,41 +236,32 @@ export function updateCoyotes(
     const pdy = player.y - c.y
     const playerDist = Math.sqrt(pdx * pdx + pdy * pdy) || 0.0001
 
-    // Player on horseback: coyotes lose their nerve. Snap out of any attack
-    // back to roaming, hold no rage, and hang back at a wider distance.
     if (playerMounted && c.state !== 'roam') {
       c.state = 'roam'
       c.locusInit = false
     }
 
-    // state transitions
     if (!playerMounted && !playerSafe && c.state === 'roam' && playerDist <= LUNGE_TRIGGER) {
       c.state = 'lunge'
     } else if (c.state === 'lunge' && mouthDist(c, player) <= LUNGE_REACH) {
       c.state = 'retreat'
-      c.rage = 0   // spent: back to patient distance
+      c.rage = 0
     } else if (c.state === 'retreat' && playerDist >= RETREAT_DIST) {
       c.state = 'roam'
-      c.locusInit = false   // re-establish an orbit spot around the player
+      c.locusInit = false
     }
 
+    const preX = c.x
+    const preY = c.y
+    let moved = false
     if (c.state === 'lunge') {
-      // drive the MOUTH at the player (not the center), so it noses in
-      // mouth-first instead of shoving with its body
       const m = getCoyoteMouthAnchor(c)
-      const mdx = player.x - m.x
-      const mdy = player.y - m.y
-      const md = Math.sqrt(mdx * mdx + mdy * mdy) || 0.0001
-      c.vx = (mdx / md) * LUNGE_SPEED
-      c.vy = (mdy / md) * LUNGE_SPEED
+      moved = steerToward(c, player.x - (m.x - c.x), player.y - (m.y - c.y), LUNGE_SPEED, step, COYOTE_STEER_PROBE, collidesAt)
     } else if (c.state === 'retreat') {
-      // peel off: drive directly away from the player
-      c.vx = -(pdx / playerDist) * LUNGE_SPEED
-      c.vy = -(pdy / playerDist) * LUNGE_SPEED
+      const awayX = c.x - (pdx / playerDist) * RETREAT_DIST
+      const awayY = c.y - (pdy / playerDist) * RETREAT_DIST
+      moved = steerToward(c, awayX, awayY, LUNGE_SPEED, step, COYOTE_STEER_PROBE, collidesAt)
     } else {
-      // rage builds only while it's settled near its spot. If the player moved
-      // and it's having to travel to catch up, it isn't patiently stalking —
-      // reset rage so it has to re-earn the close-in.
       const ldx = c.locusX - c.x
       const ldy = c.locusY - c.y
       const fromLocus = Math.sqrt(ldx * ldx + ldy * ldy)
@@ -286,15 +271,14 @@ export function updateCoyotes(
         c.rage = Math.min(1, c.rage + dt / RAGE_BUILD_MS)
       }
       if (!c.locusInit) {
-        // start orbiting from the coyote's current bearing, so it doesn't snap
         c.locusAngle = Math.atan2(c.y - anchor.y, c.x - anchor.x)
         c.locusInit = true
-        scheduleOrbit(c, gameTime)
+        scheduleOrbit(c, gameTime, rng)
         deriveLocus(c, anchor, playerMounted)
         pickTarget(c)
       } else if (gameTime >= c.nextOrbitAt) {
-        c.locusAngle += ORBIT_STEP * c.orbitDir   // step around the ring (dir may be reversed)
-        scheduleOrbit(c, gameTime)
+        c.locusAngle += ORBIT_STEP * c.orbitDir
+        scheduleOrbit(c, gameTime, rng)
         deriveLocus(c, anchor, playerMounted)
         pickTarget(c)
       } else {
@@ -309,12 +293,9 @@ export function updateCoyotes(
         c.vx = 0
         c.vy = 0
       } else {
-        c.vx = (dx / dist) * WALK_SPEED
-        c.vy = (dy / dist) * WALK_SPEED
+        moved = steerToward(c, c.targetX, c.targetY, WALK_SPEED, step, COYOTE_STEER_PROBE, collidesAt)
       }
     }
-
-
 
     if (gameTime >= c.facingLockedUntil) {
       let f = c.facingRight
@@ -326,20 +307,6 @@ export function updateCoyotes(
       }
     }
 
-    const preX = c.x
-    const preY = c.y
-    let moved = false
-    if (c.vx !== 0) {
-      const nx = c.x + c.vx * step
-      if (!collidesAt(nx, c.y)) { c.x = nx; moved = true }
-    }
-    if (c.vy !== 0) {
-      const ny = c.y + c.vy * step
-      if (!collidesAt(c.x, ny)) { c.y = ny; moved = true }
-    }
-
-    // If it's trying to move but an obstacle keeps blocking it, give up on this
-    // target and wander elsewhere instead of grinding against the rock.
     if ((c.vx !== 0 || c.vy !== 0) && !moved) {
       if (++c.stuckFrames >= STUCK_LIMIT) {
         pickTarget(c)
@@ -349,22 +316,15 @@ export function updateCoyotes(
       c.stuckFrames = 0
     }
 
-    // While orbiting (roam state, not lunge/retreat): if the coyote wants to
-    // move but is creeping along far slower than intended — scraping an obstacle
-    // rather than fully blocked — flip the orbit direction so it circles the
-    // other way around the obstruction instead of grinding into it.
     if (c.state === 'roam') {
       const intended = Math.sqrt(c.vx * c.vx + c.vy * c.vy) * step
       if (intended > 0.001) {
         const actual = Math.sqrt((c.x - preX) * (c.x - preX) + (c.y - preY) * (c.y - preY))
         if (actual < intended * SLOW_FRAC) {
           if (++c.slowFrames >= SLOW_LIMIT) {
-            // It slowed against something. Reverse the circling direction and
-            // step the orbit NOW (don't wait for the scheduled hop) so the
-            // locus + target move back the way it came — the clear side.
             c.orbitDir = c.orbitDir === 1 ? -1 : 1
             c.locusAngle += ORBIT_STEP * c.orbitDir
-            scheduleOrbit(c, gameTime)
+            scheduleOrbit(c, gameTime, rng)
             deriveLocus(c, anchor, playerMounted)
             pickTarget(c)
             c.slowFrames = 0

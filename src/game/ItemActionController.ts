@@ -1,6 +1,13 @@
-import { state, WOOD_TILE } from './state'
+import { state, isContainer } from './state'
+import { sharedState, type EntityId } from './sharedState'
+
 import { ITEMS } from '../items/types'
 import type { TroughKind } from '../world/troughs'
+import { isDecorType } from '../world/decor'
+import { getLocalPlayer } from './playerState'
+import { hasTroughAt, isTroughKind } from '../world/troughRules'
+import { isFloorItem } from '../world/flooring'
+import type { GunReticle } from './combat'
 
 export const TOOL_RANGE = 150
 export const CRATE_RANGE = 80
@@ -10,10 +17,12 @@ export type ActionKind =
   | 'place-deed'
   | 'destroy-post'
   | 'destroy-crate'
+  | 'destroy-decor'
   | 'destroy-plot'
   | 'destroy-pipe'
   | 'destroy-wood'
   | 'destroy-gate'
+  | 'destroy-trough'
   | 'chop-tree'
   | 'mine-rock'
   | 'dig'
@@ -23,6 +32,7 @@ export type ActionKind =
   | 'place-plank'
   | 'place-trough'
   | 'place-gate'
+  | 'place-decor'
   | 'throw-rope'
   | 'tool-generic'
   | 'quirt'
@@ -37,12 +47,14 @@ export type ActionKind =
 export type ItemAction =
   | { kind: 'untie-rope' }
   | { kind: 'place-deed'; sprite: string; scale: number }
-  | { kind: 'destroy-post'; targetIndex: number }
-  | { kind: 'destroy-crate'; targetIndex: number }
-  | { kind: 'destroy-plot'; targetIndex: number }
-  | { kind: 'destroy-pipe'; targetIndex: number }
+  | { kind: 'destroy-post' }
+  | { kind: 'destroy-crate' }
+  | { kind: 'destroy-decor' }
+| { kind: 'destroy-plot' }
+  | { kind: 'destroy-pipe' }
   | { kind: 'destroy-wood' }
-  | { kind: 'destroy-gate'; targetIndex: number }
+  | { kind: 'destroy-gate'; x: number; y: number }
+  | { kind: 'destroy-trough' }
   | { kind: 'chop-tree'; sprite: string; scale: number }
   | { kind: 'mine-rock'; sprite: string; scale: number }
   | { kind: 'dig'; sprite: string; scale: number }
@@ -52,26 +64,29 @@ export type ItemAction =
   | { kind: 'place-plank'; sprite: string; scale: number }
   | { kind: 'place-trough'; troughKind: TroughKind; sprite: string; scale: number }
   | { kind: 'place-gate'; sprite: string; scale: number }
+  | { kind: 'place-decor'; sprite: string; scale: number }
   | { kind: 'throw-rope'; sprite: string; scale: number }
   | { kind: 'tool-generic'; sprite: string; scale: number }
   | { kind: 'quirt'; sprite: string; scale: number; gear: number }
-  | { kind: 'aim'; sprite: string; scale: number; bullets?: string }
+  | { kind: 'aim' } & GunReticle
   | { kind: 'eat-food'; sprite: string; scale: number }
-  | { kind: 'mount'; sprite: string; scale: number; tint: number | null; targetIndex: number }
-  | { kind: 'dismount'; sprite: string; scale: number; tint: number | null; targetIndex: number }
-  | { kind: 'open-crate'; targetIndex: number }
-  | { kind: 'toggle-gate'; targetIndex: number }
-  | { kind: 'talk-npc'; targetIndex: number }
+  | { kind: 'mount'; sprite: string; scale: number; tint: number | null; targetId: EntityId }
+  | { kind: 'dismount'; sprite: string; scale: number; tint: number | null; targetId: EntityId }
+  | { kind: 'open-crate'; targetId: EntityId }
+  | { kind: 'toggle-gate'; x: number; y: number }
+  | { kind: 'talk-npc'; targetKey: string }
 
 export const ACTION_CURSOR: Record<ActionKind, { texture: string; scale: number } | 'tool'> = {
   'untie-rope':    { texture: 'cursor_x', scale: 2 },
   'place-deed':    'tool',
   'destroy-post':  { texture: 'cursor_x', scale: 2 },
   'destroy-crate': { texture: 'cursor_x', scale: 2 },
+  'destroy-decor': { texture: 'cursor_x', scale: 2 },
   'destroy-plot':  { texture: 'cursor_x', scale: 2 },
   'destroy-pipe':  { texture: 'cursor_x', scale: 2 },
   'destroy-wood':  { texture: 'cursor_x', scale: 2 },
   'destroy-gate':  { texture: 'cursor_x', scale: 2 },
+  'destroy-trough': { texture: 'cursor_x', scale: 2 },
   'chop-tree':     'tool',
   'mine-rock':     'tool',
   'dig':           'tool',
@@ -81,6 +96,7 @@ export const ACTION_CURSOR: Record<ActionKind, { texture: string; scale: number 
   'place-plank':   'tool',
   'place-trough':  'tool',
   'place-gate':    'tool',
+  'place-decor':   'tool',
   'throw-rope':    'tool',
   'tool-generic':  'tool',
   'quirt':         'tool',
@@ -97,55 +113,67 @@ export interface WorldContext {
   playerX(): number
   playerY(): number
 
-  canDestroyCrate(wx: number, wy: number): number | null
-  canDestroyPost(wx: number, wy: number): number | null
-  canDestroyGate(wx: number, wy: number): number | null
-  canDestroyPlot(wx: number, wy: number): number | null
-  canDestroyPipe(wx: number, wy: number): number | null
+  canDestroyCrate(wx: number, wy: number): boolean
+  canDestroyDecor(wx: number, wy: number): boolean
+
+  canDestroyPost(wx: number, wy: number): boolean
+  canDestroyGate(wx: number, wy: number): boolean
+canDestroyPlot(wx: number, wy: number): boolean
+  canDestroyPipe(wx: number, wy: number): boolean
   canDestroyWood(wx: number, wy: number): boolean
+  canDestroyTrough(wx: number, wy: number): boolean
   canChopTree(wx: number, wy: number): boolean
   canMineRock(wx: number, wy: number): boolean
-  canMount(): number | null
-  canDismount(wx: number, wy: number): number | null
-  canOpenCrate(wx: number, wy: number): number | null
-  canToggleGate(wx: number, wy: number): number | null
-  canTalkToNpc(wx: number, wy: number): number | null
+  canMount(): EntityId | null
+  canDismount(wx: number, wy: number): EntityId | null
+  canOpenCrate(wx: number, wy: number): EntityId | null
+  canToggleGate(wx: number, wy: number): boolean
+  canTalkToNpc(wx: number, wy: number): string | null
   findPlantableDirtSpot(wx: number, wy: number): boolean
   isNearTiedRope(wx: number, wy: number): boolean
   isRopeAttached(): boolean
   crateReach(): number
-
-  gunAmmo: number
-  lastFireAt: number
-  gunFullReloadUntil: number
-  lastGunSlot: number
+  placePreviewScale: number
+  gunReticle(): GunReticle | null
   horseGear: number
 }
 
 export interface ClickHandlers {
   untieRope(wx: number, wy: number): boolean
-  setAxeSwung(swung: boolean): void
+
   eatFromSlot(): boolean
-  spawnCrumbs(x: number, y: number, color: number): void
-  fireBullet(tx: number, ty: number, spread: number): boolean
+  fireBullet(tx: number, ty: number): boolean
   throwRope(tx: number, ty: number): boolean
-  tryDestroyCrate(targetIndex: number): boolean
-  tryDestroyPost(targetIndex: number): boolean
-  tryDestroyGate(targetIndex: number): boolean
-  tryDestroyPlot(targetIndex: number): boolean
-  tryDestroyPipe(targetIndex: number): boolean
+  tryDestroyCrate(wx: number, wy: number): boolean
+  tryDestroyDecor(wx: number, wy: number): boolean
+
+  tryDestroyPost(wx: number, wy: number): boolean
+  tryDestroyGate(wx: number, wy: number): boolean
+tryDestroyPlot(wx: number, wy: number): boolean
+  tryDestroyPipe(wx: number, wy: number): boolean
   tryDestroyWood(wx: number, wy: number): boolean
+  tryDestroyTrough(wx: number, wy: number): boolean
   tryChop(wx: number, wy: number): boolean
   tryMine(wx: number, wy: number): boolean
   tryDig(wx: number, wy: number): boolean
   tryAxeEnemy(wx: number, wy: number): boolean
   tryPlaceCrate(wx: number, wy: number): boolean
-  tryOpenCrate(targetIndex: number): boolean
-  tryToggleGate(targetIndex: number): boolean
+  tryPlaceDecor(wx: number, wy: number): boolean
+  tryOpenCrate(targetId: EntityId): boolean
+  tryToggleGate(wx: number, wy: number): boolean
+  tryPlantSapling(wx: number, wy: number): boolean
+  tryPlaceDeed(wx: number, wy: number): boolean
+  tryToolGeneric(wx: number, wy: number): boolean
+  startPostDrag(wx: number, wy: number): boolean
+  tryPlacePlank(wx: number, wy: number): boolean
+  startTroughDrag(wx: number, wy: number, kind: TroughKind): boolean
+  startGateDrag(wx: number, wy: number): boolean
+  cycleHorseGear(): boolean
+  tryMount(targetId: EntityId): boolean
+  tryDismount(): boolean
 }
 
 export function dispatchClick(
-  ctx: WorldContext,
   handlers: ClickHandlers,
   action: ItemAction | null,
   clickX: number,
@@ -158,64 +186,84 @@ export function dispatchClick(
       return handlers.untieRope(clickX, clickY)
 
     case 'eat-food':
-      if (handlers.eatFromSlot()) {
-        const sel = state.inventory[state.selectedInventorySlot]
-        const heldType = sel?.type ?? null
-        const heldDef = heldType ? ITEMS[heldType] : null
-        if (heldDef?.crumbColor != null) handlers.spawnCrumbs(ctx.playerX(), ctx.playerY(), heldDef.crumbColor)
-        return true
-      }
-      return false
+      return handlers.eatFromSlot()
 
     case 'chop-tree':
-      handlers.setAxeSwung(true)
       if (handlers.tryAxeEnemy(clickX, clickY)) return true
       return handlers.tryChop(clickX, clickY)
 
     case 'mine-rock':
-      handlers.setAxeSwung(true)
+      if (handlers.tryAxeEnemy(clickX, clickY)) return true
       return handlers.tryMine(clickX, clickY)
 
     case 'destroy-post':
-      handlers.setAxeSwung(true)
       if (handlers.tryAxeEnemy(clickX, clickY)) return true
-      return handlers.tryDestroyPost(action.targetIndex)
+      return handlers.tryDestroyPost(clickX, clickY)
 
     case 'destroy-crate':
-      handlers.setAxeSwung(true)
       if (handlers.tryAxeEnemy(clickX, clickY)) return true
-      return handlers.tryDestroyCrate(action.targetIndex)
+      return handlers.tryDestroyCrate(clickX, clickY)
+
+    case 'destroy-decor':
+      if (handlers.tryAxeEnemy(clickX, clickY)) return true
+      return handlers.tryDestroyDecor(clickX, clickY)
 
     case 'destroy-gate':
-      handlers.setAxeSwung(true)
       if (handlers.tryAxeEnemy(clickX, clickY)) return true
-      return handlers.tryDestroyGate(action.targetIndex)
+      return handlers.tryDestroyGate(action.x, action.y)
 
     case 'destroy-plot':
-      handlers.setAxeSwung(true)
       if (handlers.tryAxeEnemy(clickX, clickY)) return true
-      return handlers.tryDestroyPlot(action.targetIndex)
+return handlers.tryDestroyPlot(clickX, clickY)
 
     case 'destroy-pipe':
-      handlers.setAxeSwung(true)
       if (handlers.tryAxeEnemy(clickX, clickY)) return true
-      return handlers.tryDestroyPipe(action.targetIndex)
+      return handlers.tryDestroyPipe(clickX, clickY)
 
     case 'destroy-wood':
-      handlers.setAxeSwung(true)
       if (handlers.tryAxeEnemy(clickX, clickY)) return true
       return handlers.tryDestroyWood(clickX, clickY)
 
-    case 'tool-generic':
-      handlers.setAxeSwung(true)
+    case 'destroy-trough':
       if (handlers.tryAxeEnemy(clickX, clickY)) return true
-      return false
+      return handlers.tryDestroyTrough(clickX, clickY)
+
+    case 'tool-generic':
+      if (handlers.tryAxeEnemy(clickX, clickY)) return true
+      return handlers.tryToolGeneric(clickX, clickY)
+
+    case 'plant-sapling':
+      return handlers.tryPlantSapling(clickX, clickY)
+
+    case 'place-deed':
+      return handlers.tryPlaceDeed(clickX, clickY)
+
+    case 'place-post':
+      return handlers.startPostDrag(clickX, clickY)
+
+    case 'place-plank':
+      return handlers.tryPlacePlank(clickX, clickY)
+
+    case 'place-trough':
+      return handlers.startTroughDrag(clickX, clickY, action.troughKind)
+
+    case 'place-gate':
+      return handlers.startGateDrag(clickX, clickY)
+
+    case 'quirt':
+      return handlers.cycleHorseGear()
+
+    case 'mount':
+      return handlers.tryMount(action.targetId)
+
+    case 'dismount':
+      return handlers.tryDismount()
 
     case 'throw-rope':
       return handlers.throwRope(clickX, clickY)
 
     case 'aim':
-      return handlers.fireBullet(clickX, clickY, ITEMS[state.inventory[state.selectedInventorySlot]!.type].gunSpread!)
+      return handlers.fireBullet(clickX, clickY)
 
     case 'dig':
       return handlers.tryDig(clickX, clickY)
@@ -223,11 +271,14 @@ export function dispatchClick(
     case 'place-crate':
       return handlers.tryPlaceCrate(clickX, clickY)
 
+    case 'place-decor':
+      return handlers.tryPlaceDecor(clickX, clickY)
+
     case 'open-crate':
-      return handlers.tryOpenCrate(action.targetIndex)
+      return handlers.tryOpenCrate(action.targetId)
 
     case 'toggle-gate':
-      return handlers.tryToggleGate(action.targetIndex)
+      return handlers.tryToggleGate(action.x, action.y)
 
     default:
       return false
@@ -242,9 +293,10 @@ export function resolveAction(
 ): ItemAction | null {
   if (isDragHolding) return null
 
-  const sel = state.inventory[state.selectedInventorySlot]
+  const self = getLocalPlayer()
+  const sel = self.inventory[self.selectedInventorySlot]
   const heldType = sel?.type ?? null
-  const tool = state.getSelectedTool()
+  const tool = getLocalPlayer().getSelectedTool()
   const isDestroyTool = tool?.chopping != null || tool?.mining != null
 
   if (ctx.isNearTiedRope(worldX, worldY)) {
@@ -256,17 +308,14 @@ export function resolveAction(
   }
 
   if (isDestroyTool) {
-    const postIdx = ctx.canDestroyPost(worldX, worldY)
-    if (postIdx !== null) return { kind: 'destroy-post', targetIndex: postIdx }
-    const crateIdx = ctx.canDestroyCrate(worldX, worldY)
-    if (crateIdx !== null) return { kind: 'destroy-crate', targetIndex: crateIdx }
-    const gateIdx = ctx.canDestroyGate(worldX, worldY)
-    if (gateIdx !== null) return { kind: 'destroy-gate', targetIndex: gateIdx }
-    const plotIdx = ctx.canDestroyPlot(worldX, worldY)
-    if (plotIdx !== null) return { kind: 'destroy-plot', targetIndex: plotIdx }
-    const pipeIdx = ctx.canDestroyPipe(worldX, worldY)
-    if (pipeIdx !== null) return { kind: 'destroy-pipe', targetIndex: pipeIdx }
+    if (ctx.canDestroyPost(worldX, worldY)) return { kind: 'destroy-post' }
+    if (ctx.canDestroyCrate(worldX, worldY)) return { kind: 'destroy-crate' }
+    if (ctx.canDestroyDecor(worldX, worldY)) return { kind: 'destroy-decor' }
+    if (ctx.canDestroyGate(worldX, worldY)) return { kind: 'destroy-gate', x: worldX, y: worldY }
+    if (ctx.canDestroyPlot(worldX, worldY)) return { kind: 'destroy-plot' }
+    if (ctx.canDestroyPipe(worldX, worldY)) return { kind: 'destroy-pipe' }
     if (ctx.canDestroyWood(worldX, worldY)) return { kind: 'destroy-wood' }
+    if (ctx.canDestroyTrough(worldX, worldY)) return { kind: 'destroy-trough' }
     if (tool?.chopping != null && ctx.canChopTree(worldX, worldY)) return { kind: 'chop-tree', sprite: tool.sprite, scale: tool.scale }
   }
 
@@ -277,7 +326,8 @@ export function resolveAction(
   if (tool) {
     const dx = worldX - ctx.playerX()
     const dy = worldY - ctx.playerY()
-    const reach = (heldType === 'crate' || heldType === 'chest' || heldType === 'silver_lockbox' || heldType === 'gold_lockbox') ? ctx.crateReach() : TOOL_RANGE
+    const holdingContainer = heldType !== null && isContainer(heldType)
+    const reach = holdingContainer ? ctx.crateReach() : TOOL_RANGE
     const inRange = dx * dx + dy * dy <= reach * reach
 
     if (heldType === 'mallet') {
@@ -298,27 +348,23 @@ export function resolveAction(
     if ((heldType === 'post' || heldType === 'cedar_post' || heldType === 'iron_post' || heldType === 'wood_wall') && inRange) {
       return { kind: 'place-post', sprite: tool.sprite, scale: tool.scale }
     }
-    if ((heldType === 'crate' || heldType === 'chest') && inRange) {
-      return { kind: 'place-crate', sprite: tool.sprite, scale: tool.scale }
+    if (holdingContainer && inRange) {
+      return { kind: 'place-crate', sprite: tool.sprite, scale: tool.scale * ctx.placePreviewScale }
     }
-    if ((heldType === 'plank' || heldType === 'flagstone' || heldType === 'sandstone') && inRange) {
+    if (heldType !== null && isFloorItem(heldType) && inRange) {
       return { kind: 'place-plank', sprite: tool.sprite, scale: tool.scale }
     }
-    const troughKind: TroughKind | null =
-      heldType === 'water' ? 'water' :
-      heldType === 'hay' ? 'hay' :
-      null
-    if (troughKind && inRange) {
-      const T = WOOD_TILE
-      const wb = state.worldBounds
-      const cx = Math.floor((worldX - wb.minX) / T) * T + wb.minX + T / 2
-      const cy = Math.floor((worldY - wb.minY) / T) * T + wb.minY + T / 2
-      if (!state.placedTroughs.some(t => t.x === cx && t.y === cy)) {
-        return { kind: 'place-trough', troughKind, sprite: tool.sprite, scale: tool.scale }
+    if (heldType !== null && isTroughKind(heldType) && inRange) {
+      const cell = sharedState.woodCellCenter(worldX, worldY)
+      if (!hasTroughAt(cell.x, cell.y)) {
+        return { kind: 'place-trough', troughKind: heldType, sprite: tool.sprite, scale: tool.scale }
       }
     }
     if (heldType === 'fence_gate' && inRange) {
       return { kind: 'place-gate', sprite: tool.sprite, scale: tool.scale }
+    }
+    if (heldType !== null && isDecorType(heldType)) {
+      return inRange ? { kind: 'place-decor', sprite: tool.sprite, scale: tool.scale } : null
     }
     if (heldType === 'rope') {
       return { kind: 'throw-rope', sprite: tool.sprite, scale: tool.scale }
@@ -327,20 +373,8 @@ export function resolveAction(
       return { kind: 'quirt', sprite: tool.sprite, scale: tool.scale, gear: ctx.horseGear }
     }
     if (tool.gunSpread != null) {
-      if (state.selectedInventorySlot !== ctx.lastGunSlot) {
-        ctx.lastFireAt = 0
-        ctx.gunFullReloadUntil = 0
-        ctx.gunAmmo = tool.gunAmmo ?? 1
-        ctx.lastGunSlot = state.selectedInventorySlot
-      }
-      const reloading = state.gameTime < ctx.gunFullReloadUntil
-        || state.gameTime - ctx.lastFireAt < (tool.gunReloadMs ?? 0)
-      const reticle = reloading ? 'crosshair_empty' : 'crosshair'
-      if (tool.gunAmmo != null) {
-        const shown = reloading && state.gameTime < ctx.gunFullReloadUntil ? 0 : ctx.gunAmmo
-        return { kind: 'aim', sprite: reticle, scale: 3, bullets: `bullets_${shown}` }
-      }
-      return { kind: 'aim', sprite: reticle, scale: 3 }
+      const reticle = ctx.gunReticle()
+      return reticle ? { kind: 'aim', ...reticle } : null
     }
     if (inRange) {
       return { kind: 'tool-generic', sprite: tool.sprite, scale: tool.scale }
@@ -348,30 +382,25 @@ export function resolveAction(
     return null
   }
 
-  const gateToggleIdx = ctx.canToggleGate(worldX, worldY)
-  if (gateToggleIdx !== null) return { kind: 'toggle-gate', targetIndex: gateToggleIdx }
+  if (ctx.canToggleGate(worldX, worldY)) return { kind: 'toggle-gate', x: worldX, y: worldY }
 
-  if (state.mounted !== null) {
-    const di = ctx.canDismount(worldX, worldY)
-    if (di !== null) {
-      const h = state.honses[di]
-      return { kind: 'dismount', sprite: h.sprite, scale: 1, tint: h.tinted ? h.tint : null, targetIndex: di }
-    }
+  if (self.mounted !== null) {
+    const dismountId = ctx.canDismount(worldX, worldY)
+    const h = dismountId !== null ? state.honses.get(dismountId) : undefined
+    if (h) return { kind: 'dismount', sprite: h.sprite, scale: 1, tint: h.tinted ? h.tint : null, targetId: h.id }
   }
 
-  if (state.mounted === null) {
-    const crateOpenIdx = ctx.canOpenCrate(worldX, worldY)
-    if (crateOpenIdx !== null) return { kind: 'open-crate', targetIndex: crateOpenIdx }
-    const npcIdx = ctx.canTalkToNpc(worldX, worldY)
-    if (npcIdx !== null) return { kind: 'talk-npc', targetIndex: npcIdx }
+  if (self.mounted === null) {
+    const crateOpenId = ctx.canOpenCrate(worldX, worldY)
+    if (crateOpenId !== null) return { kind: 'open-crate', targetId: crateOpenId }
+    const npcKey = ctx.canTalkToNpc(worldX, worldY)
+    if (npcKey !== null) return { kind: 'talk-npc', targetKey: npcKey }
   }
 
-  if (state.mounted === null && !ctx.isRopeAttached()) {
-    const mi = ctx.canMount()
-    if (mi !== null) {
-      const h = state.honses[mi]
-      return { kind: 'mount', sprite: h.sprite, scale: 1, tint: h.tinted ? h.tint : null, targetIndex: mi }
-    }
+  if (self.mounted === null && !ctx.isRopeAttached()) {
+    const mountId = ctx.canMount()
+    const h = mountId !== null ? state.honses.get(mountId) : undefined
+    if (h) return { kind: 'mount', sprite: h.sprite, scale: 1, tint: h.tinted ? h.tint : null, targetId: h.id }
   }
 
   return null

@@ -1,14 +1,9 @@
-// Save/load: dumps the game `state` singleton to localStorage and reads it
-// back. Each world is its own save slot keyed by a UUID. The slot metadata
-// (name, seed, settings, last-played, screenshot) is kept in a small index so
-// the menu can list worlds without decoding every full save.
-//
-// Format is intentionally simple JSON. Non-serializable bits of state
-// (Phaser objects, timers, DOM refs) are not on `state` anyway — the module
-// doc there says "single source of game state", and that's what we persist.
-
 import { state } from './state'
+import { localState } from './localState'
+import { sharedState } from './sharedState'
+import { LOCAL_PEER_ID, PlayerState, getLocalPlayer, getOfflinePlayers, getPlayers, type PeerId } from './playerState'
 import { resolveSettings, type WorldSettings } from './worldSettings'
+import { decodeValue, encodeValue } from './codec'
 
 const INDEX_KEY = 'west:worlds'
 const SLOT_PREFIX = 'west:world:'
@@ -16,70 +11,27 @@ const SLOT_PREFIX = 'west:world:'
 const RUNTIME_ONLY_KEYS = new Set<string>([
   'menuPreview',
   'pausedSlotId',
-  'previewSeed',
-  'previewSettings',
   'currentSlotId',
   'npcs',
   'mounted',
+  'worldSettings',
+  'isBot',
+  'botSteerSide',
+  'sustainedAction',
+  'dialogueStarts',
 ])
 
-function rleEncode(a: Uint8Array): number[] {
-  const out: number[] = []
-  let i = 0
-  while (i < a.length) {
-    const v = a[i]
-    let run = 1
-    while (i + run < a.length && a[i + run] === v) run++
-    out.push(v, run)
-    i += run
-  }
-  return out
-}
-
-function rleDecode(pairs: number[]): Uint8Array {
-  let len = 0
-  for (let i = 1; i < pairs.length; i += 2) len += pairs[i]
-  const out = new Uint8Array(len)
-  let p = 0
-  for (let i = 0; i < pairs.length; i += 2) {
-    out.fill(pairs[i], p, p + pairs[i + 1])
-    p += pairs[i + 1]
-  }
-  return out
-}
-
-function serializeSnapshot(snapshot: Record<string, unknown>): string {
-  return JSON.stringify(snapshot, (_k, v) => {
-    if (v instanceof Set) return { __set: Array.from(v) }
-    if (v instanceof Map) return { __map: Array.from(v.entries()) }
-    if (v instanceof Uint8Array) return { __u8rle: rleEncode(v) }
-    return v
-  })
-}
-
-function deserializeSnapshot(raw: string): Record<string, unknown> {
-  return JSON.parse(raw, (_k, v) => {
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      if ('__set' in v) return new Set((v as { __set: unknown[] }).__set)
-      if ('__map' in v) return new Map((v as { __map: [unknown, unknown][] }).__map)
-      if ('__u8rle' in v) return rleDecode((v as { __u8rle: number[] }).__u8rle)
-    }
-    return v
-  })
-}
-
 export interface WorldSlot {
-  id: string                 // UUID
-  name: string               // human-readable, editable later
-  seedText: string           // the seed as the player typed it (for display)
-  worldSeed: number          // the resolved 32-bit seed actually used
-  settings: WorldSettings    // the full resolved settings snapshot
-  createdAt: number          // Date.now() when first created
-  lastPlayedAt: number       // Date.now() of last save
-  screenshot?: string        // dataURL thumbnail (optional, filled on save)
+  id: string
+  name: string
+  seedText: string
+  worldSeed: number
+  settings: WorldSettings
+  createdAt: number
+  lastPlayedAt: number
+  screenshot?: string
 }
 
-// List of worlds, newest first. Safe to call anytime — missing index returns [].
 export function listWorlds(): WorldSlot[] {
   try {
     const raw = localStorage.getItem(INDEX_KEY)
@@ -96,7 +48,6 @@ function writeIndex(worlds: WorldSlot[]) {
   localStorage.setItem(INDEX_KEY, JSON.stringify(worlds))
 }
 
-// Create a fresh slot. Does NOT save state yet — the first saveWorld() does.
 export function createWorld(opts: {
   name: string
   seedText: string
@@ -118,8 +69,27 @@ export function createWorld(opts: {
   return slot
 }
 
-// Dump state to the slot. Called on menu-return, on explicit save, on
-// periodic autosave — anywhere we want to checkpoint. Screenshot optional.
+function serializePlayer(p: PlayerState): Record<string, unknown> {
+  const fields: Record<string, unknown> = {}
+  const anyPlayer = p as unknown as Record<string, unknown>
+  for (const key of Object.keys(anyPlayer)) {
+    if (key.startsWith('_')) continue
+    if (RUNTIME_ONLY_KEYS.has(key)) continue
+    if (typeof anyPlayer[key] === 'function') continue
+    fields[key] = anyPlayer[key]
+  }
+  return fields
+}
+
+function applyPlayer(p: PlayerState, fields: Record<string, unknown>) {
+  const anyPlayer = p as unknown as Record<string, unknown>
+  for (const key of Object.keys(fields)) {
+    if (RUNTIME_ONLY_KEYS.has(key)) continue
+    if (!(key in anyPlayer)) continue
+    anyPlayer[key] = fields[key]
+  }
+}
+
 export function saveWorld(slotId: string, screenshot?: string) {
   const worlds = listWorlds()
   const slot = worlds.find(w => w.id === slotId)
@@ -127,20 +97,28 @@ export function saveWorld(slotId: string, screenshot?: string) {
   slot.lastPlayedAt = Date.now()
   if (screenshot) slot.screenshot = screenshot
   writeIndex(worlds)
-  // state is a class instance; serialize its own-enumerable fields only.
-  // Any field prefixed with `_` is considered transient and skipped.
-  // Double-cast through unknown because GameState has no index signature.
   const snapshot: Record<string, unknown> = {}
   const anyState = state as unknown as Record<string, unknown>
-  for (const key of Object.keys(state)) {
+  const keys = new Set<string>(Object.keys(state))
+  const proto = Object.getPrototypeOf(state)
+  for (const key of Object.getOwnPropertyNames(proto)) {
+    if (key === 'constructor') continue
+    const descriptor = Object.getOwnPropertyDescriptor(proto, key)
+    if (descriptor?.get) keys.add(key)
+  }
+  for (const key of keys) {
     if (key.startsWith('_')) continue
     if (RUNTIME_ONLY_KEYS.has(key)) continue
     const val = anyState[key]
     if (typeof val === 'function') continue
     snapshot[key] = val
   }
+  const players = new Map<PeerId, Record<string, unknown>>()
+  for (const [id, p] of getOfflinePlayers()) players.set(id, serializePlayer(p))
+  for (const [id, p] of getPlayers()) if (!p.isBot) players.set(id, serializePlayer(p))
+  snapshot.players = players
   try {
-    localStorage.setItem(SLOT_PREFIX + slotId, serializeSnapshot(snapshot))
+    localStorage.setItem(SLOT_PREFIX + slotId, encodeValue(snapshot))
   } catch (e) {
     console.error('saveWorld failed:', e)
   }
@@ -155,12 +133,25 @@ export function loadWorld(slotId: string): { slot: WorldSlot; hadSnapshot: boole
   const raw = localStorage.getItem(SLOT_PREFIX + slotId)
   if (raw) {
     try {
-      const snapshot = deserializeSnapshot(raw)
+      const snapshot = decodeValue<Record<string, unknown>>(raw)
+      state.resetAll()
       const anyState = state as unknown as Record<string, unknown>
       for (const key of Object.keys(snapshot)) {
         if (RUNTIME_ONLY_KEYS.has(key)) continue
         if (!(key in anyState)) continue
         anyState[key] = snapshot[key]
+      }
+      const savedPlayers = snapshot.players as Map<PeerId, Record<string, unknown>> | undefined
+      if (savedPlayers) {
+        for (const [id, fields] of savedPlayers) {
+          if (id === LOCAL_PEER_ID) {
+            applyPlayer(getLocalPlayer(), fields)
+          } else {
+            const p = new PlayerState()
+            applyPlayer(p, fields)
+            getOfflinePlayers().set(id, p)
+          }
+        }
       }
       hadSnapshot = true
     } catch (e) {
@@ -178,12 +169,24 @@ export function deleteWorld(slotId: string) {
   localStorage.removeItem(SLOT_PREFIX + slotId)
 }
 
+export function setWorldSetting(slotId: string, key: string, value: string | boolean) {
+  const worlds = listWorlds()
+  const slot = worlds.find(w => w.id === slotId)
+  if (!slot) return
+  slot.settings[key] = value
+  writeIndex(worlds)
+  if (slotId !== localState.currentSlotId && slotId !== localState.pausedSlotId) return
+  state.worldSettings[key] = value
+  if (!sharedState.enemiesEnabled()) sharedState.clearHostiles()
+}
+
 export function renameWorld(slotId: string, name: string) {
   const worlds = listWorlds()
   const slot = worlds.find(w => w.id === slotId)
   if (!slot) return
   slot.name = name
   writeIndex(worlds)
+  if (slotId === localState.currentSlotId || slotId === localState.pausedSlotId) sharedState.worldName = name
 }
 
 export function hasAnyWorld(): boolean {

@@ -5,12 +5,20 @@ import { MenuScene } from './scenes/MenuScene'
 import { Overworld } from './scenes/Overworld'
 import { UI } from './scenes/UI'
 import { Interior } from './scenes/Interior'
+import { DitherTransition, DITHER_CONFIG, DITHER_SCENE_KEY, type DitherConfig } from './scenes/DitherTransition'
 import { state } from './game/state'
+import { BASE_VIEW_W, BASE_VIEW_H } from './game/interiors'
+import { getLocalPlayer, addPeer, removePeer } from './game/playerState'
 import { ITEMS, type ItemType } from './items/types'
-import { saveWorld } from './game/save'
-import { COLORS } from './colors'
+import { toggleMenu, playTestTransition } from './game/sceneFlow'
+import { currentRole } from './game/net/session'
+import { shutdownNetworking } from './game/net/play'
+import { captureBackdrop } from './game/backdropCapture'
+import { devFlags, isDevFlagName, setDevFlag } from './game/devFlags'
+import { COLORS, hexColor } from './colors'
 
 import { spawnTumbleweed } from './world/tumbleweed'
+import { nearestStandingRock } from './world/rocks'
 
 // Kick off the Polaris web font load up front so it's ready before any
 // dialogue text renders (avoids a fallback-font flash on first use).
@@ -23,10 +31,10 @@ document.fonts.load('160px Retrogression')
 const game = new Phaser.Game({
   type: Phaser.AUTO,
   parent: 'game',
-  width: 1920,
-  height: 1080,
+  width: BASE_VIEW_W,
+  height: BASE_VIEW_H,
   pixelArt: true,
-  backgroundColor: `#${COLORS.uiBarBg.toString(16).padStart(6, '0')}`,
+  backgroundColor: hexColor(COLORS.uiBarBg),
   scale: {
     mode: Phaser.Scale.RESIZE,
   },
@@ -38,10 +46,7 @@ const game = new Phaser.Game({
       constraintIterations: 1,
     },
   },
-  // MenuScene must be first so Phaser auto-starts it instead of Overworld.
-  // Overworld now boots on demand via `this.scene.start('Overworld')` from
-  // the menu.
-  scene: [MenuScene, Overworld, UI, Interior],
+  scene: [MenuScene, Overworld, UI, Interior, DitherTransition],
   plugins: {
     global: [{
       key: 'rexOutlineFilter',
@@ -59,58 +64,23 @@ game.input.mouse?.disableContextMenu()
 window.addEventListener('resize', () => game.scale.updateBounds())
 document.addEventListener('fullscreenchange', () => game.scale.updateBounds())
 
-// Pause the whole game loop while the tab is backgrounded. Browsers suspend
-// requestAnimationFrame when a tab is hidden, so on return the first frame
-// would otherwise carry a delta spanning the entire time away — stepping
-// physics once over that giant gap and flinging every live body (tumbleweeds,
-// etc.) across the world at once. sleep()/wake() stop the loop and reset its
-// timing so the first frame back gets a normal delta instead of the gap.
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) game.loop.sleep()
+  if (document.hidden) {
+    if (currentRole() === 'offline') game.loop.sleep()
+    return
+  }
+  if (game.loop.running) game.loop.resetDelta()
   else game.loop.wake()
 })
 
-// ESC toggles the main menu over the live scene. Pause/sleep (never stop)
-// so HUD, cursor, inventory bindings and interior state survive the overlay.
+window.addEventListener('pagehide', shutdownNetworking)
+
+
+
 window.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return
-  const anyState = state as unknown as Record<string, unknown>
-
-  if (game.scene.isActive('MenuScene')) {
-    if (!game.scene.isPaused('Overworld')) return
-    anyState.menuPreview = false
-    anyState.pausedSlotId = null
-    const ow = game.scene.getScene('Overworld')
-    if (ow?.input) ow.input.enabled = true
-    if (ow?.input?.keyboard) ow.input.keyboard.enabled = true
-    game.scene.resume('Overworld')
-    if (game.scene.isSleeping('UI')) game.scene.wake('UI')
-    if (game.scene.isSleeping('Interior')) game.scene.wake('Interior')
-    game.scene.stop('MenuScene')
-    return
-  }
-
-  if (!game.scene.isActive('Overworld')) return
-
-  const slotId = anyState.currentSlotId as string | undefined
-  if (slotId) saveWorld(slotId)
-
-  anyState.menuPreview = true
-  anyState.pausedSlotId = slotId ?? null
-
-  const ow = game.scene.getScene('Overworld')
-  if (ow?.input) ow.input.enabled = false
-  if (ow?.input?.keyboard) ow.input.keyboard.enabled = false
-
-  if (game.scene.isActive('UI')) game.scene.sleep('UI')
-  if (game.scene.isActive('Interior')) game.scene.sleep('Interior')
-  game.scene.pause('Overworld')
-  game.scene.start('MenuScene')
+  if (e.key === 'Escape') toggleMenu(game)
 })
 
-// ---- developer console commands ----
-// Exposed on window for use in browser devtools. Type `gold(5000)` etc.
-// in the F12 console to call them at runtime.
 declare global {
   interface Window {
     gold: (n: number) => string
@@ -121,18 +91,64 @@ declare global {
     spawnItem: (name: string, x?: number, y?: number) => string
     growWorld: (direction: string, amount: number) => string
     fps: () => string
+    devFlag: (name: string, value: boolean) => string
+    dither: (key?: string, value?: number) => string
+    ditherTest: (peak?: number) => string
+    captureBackdrop: () => string
+    spawnPeer: (id: string, x: number, y: number) => string
+    unspawnPeer: (id: string) => string
+    spawnBot: (id: string, x?: number, y?: number) => string
+    sendBotToMine: (id: string) => string
+    dumpWalls: (minX?: number, minY?: number, maxX?: number, maxY?: number) => string
   }
+}
+
+window.dumpWalls = (minX = -Infinity, minY = -Infinity, maxX = Infinity, maxY = Infinity) => {
+  const lines: string[] = []
+  for (const p of state.placedPosts) {
+    if (p.species !== 'wood_wall') continue
+    if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue
+    const parts = [`x: ${p.x}`, `y: ${p.y}`, `species: 'wood_wall'`, `protected: true`]
+    if (p.diagonal) parts.push(`diagonal: true`)
+    if (p.tall) parts.push(`tall: true`)
+    if (p.rail) parts.push(`rail: { species: '${p.rail.species}', angle: ${p.rail.angle}, length: ${p.rail.length} }`)
+    lines.push(`      { ${parts.join(', ')} },`)
+  }
+  return lines.join('\n')
+}
+
+window.captureBackdrop = () => captureBackdrop(game)
+
+window.dither = (key?: string, value?: number) => {
+  if (key === undefined) return JSON.stringify(DITHER_CONFIG)
+  if (!(key in DITHER_CONFIG)) return `unknown dither setting "${key}". settings: ${Object.keys(DITHER_CONFIG).join(', ')}`
+  if (typeof value !== 'number') return `${key}: ${DITHER_CONFIG[key as keyof DitherConfig]}`
+  DITHER_CONFIG[key as keyof DitherConfig] = value
+  ;(game.scene.getScene(DITHER_SCENE_KEY) as DitherTransition).applyConfig()
+  return JSON.stringify(DITHER_CONFIG)
+}
+
+window.ditherTest = (peak = 1) => {
+  if (!playTestTransition(game, peak)) return 'transition already running'
+  return `playing dither to ${peak}`
+}
+
+
+window.devFlag = (name: string, value: boolean) => {
+  if (!isDevFlagName(name)) return `unknown dev flag "${name}". flags: ${Object.keys(devFlags).join(', ')}`
+  if (!setDevFlag(name, value)) return 'dev flags only apply in dev builds'
+  return `${name}: ${value}`
 }
 
 // Add n gold to the player's wallet (n can be negative to remove).
 window.gold = (n: number) => {
-  state.addGold(n, game.registry)
-  return `gold: ${state.gold}`
+  getLocalPlayer().addGold(n)
+  return `gold: ${getLocalPlayer().gold}`
 }
 
 window.health = (n: number) => {
-  state.changeHealth(n, game.registry)
-  return `health: ${state.health}`
+  getLocalPlayer().changeHealth(n)
+  return `health: ${getLocalPlayer().health}`
 }
 
 // Set the production-tick time multiplier. 1 = normal, 2 = twice as fast,
@@ -144,17 +160,58 @@ window.speed = (n: number) => {
 
 // Override player movement speed in pixels/second. Call with no args (or null)
 // to clear the override and return to the default.
+window.spawnPeer = (id: string, x: number, y: number) => {
+  const p = addPeer(id)
+  p.playerX = x
+  p.playerY = y
+  p.playerInWorld = true
+  p.interior = null
+  p.name = id
+  return `spawned peer ${id} at (${x}, ${y})`
+}
+
+window.unspawnPeer = (id: string) => {
+  return removePeer(id) ? `removed peer ${id}` : `peer ${id} not found`
+}
+
+window.spawnBot = (id: string, x?: number, y?: number) => {
+  const self = getLocalPlayer()
+  const px = x ?? self.playerX + 200
+  const py = y ?? self.playerY
+  const p = addPeer(id)
+  p.playerX = px
+  p.playerY = py
+  p.playerInWorld = true
+  p.interior = null
+  p.name = id
+  p.isBot = true
+  p.inventory[0] = { type: 'pickaxe', count: 1 }
+  p.selectedInventorySlot = 0
+  return `spawned bot ${id} at (${px}, ${py})`
+}
+
+window.sendBotToMine = (id: string) => {
+  const p = addPeer(id)
+  if (!p.isBot) return `peer ${id} is not a bot`
+  const rock = nearestStandingRock(p.playerX, p.playerY)
+  if (!rock) return 'no standing rocks found'
+  p.sustainedAction = { kind: 'mine', x: rock.x, y: rock.y }
+  return `bot ${id} heading to rock at (${rock.x}, ${rock.y})`
+}
+
 window.playerSpeed = (n?: number) => {
-  state.playerSpeedOverride = (n === undefined || n === null) ? null : n
-  return `playerSpeedOverride: ${state.playerSpeedOverride}`
+  const self = getLocalPlayer()
+  self.playerSpeedOverride = (n === undefined || n === null) ? null : n
+  return `playerSpeedOverride: ${self.playerSpeedOverride}`
 }
 
 // Dev: arrow up/down bump player speed by 200. Not shipped.
 window.addEventListener('keydown', (e) => {
   if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
-  const cur = state.playerSpeedOverride ?? 135
+  const self = getLocalPlayer()
+  const cur = self.playerSpeedOverride ?? 135
   const next = e.key === 'ArrowUp' ? cur + 200 : Math.max(100, cur - 200)
-  state.playerSpeedOverride = next
+  self.playerSpeedOverride = next
   console.log(`playerSpeed: ${next}`)
 })
 
@@ -170,50 +227,43 @@ window.getItem = (name: string, count = 1) => {
   if (!(name in ITEMS)) {
     return `unknown item "${name}". valid: ${Object.keys(ITEMS).join(', ')}`
   }
-  const added = state.inventoryAddAnywhere({ type: name as ItemType, count })
-  game.registry.events.emit('inventory-changed')
+  const added = getLocalPlayer().inventoryAddAnywhere({ type: name as ItemType, count })
   if (added < count) return `gave ${added} ${name} (inventory full — ${count - added} didn't fit)`
   return `gave ${added} ${name}`
 }
 
-// Spawn a world entity at coordinates. Only certain things are spawnable —
-// these aren't inventory items, they're world entities with their own spawn
-// logic, so the list is a curated switch (no central registry to read from).
-// spawnItem("horse", 2617, 2129)
+const TUMBLEWEED_PLAYER_OFFSET_X = 200
+
+interface SpawnEntry {
+  spawn: (overworld: Overworld, x: number, y: number) => void
+  defaultPos?: (overworld: Overworld) => { x: number; y: number }
+}
+
+const SPAWNABLE: Record<string, SpawnEntry> = {
+  horse: { spawn: (ow, x, y) => ow.spawnHonse(x, y) },
+  honse: { spawn: (ow, x, y) => ow.spawnHonse(x, y) },
+  rock: { spawn: (ow, x, y) => ow.spawnRockFormation(x, y) },
+  crate: { spawn: (ow, x, y) => ow.spawnCrate(x, y) },
+  coyote: { spawn: (ow, x, y) => ow.spawnCoyote(x, y) },
+  bandit: { spawn: (ow, x, y) => ow.spawnBandit(x, y) },
+  tumbleweed: {
+    spawn: (ow, x, y) => spawnTumbleweed(ow, x, y, true),
+    defaultPos: (ow) => {
+      const p = ow.getPlayerPos()
+      return { x: p.x - TUMBLEWEED_PLAYER_OFFSET_X, y: p.y }
+    },
+  },
+}
+
 window.spawnItem = (name: string, x?: number, y?: number) => {
   const overworld = game.scene.getScene('Overworld') as Overworld | undefined
   if (!overworld) return 'Overworld scene not active'
-  switch (name) {
-    case 'horse':
-    case 'honse':
-      if (x === undefined || y === undefined) return 'honse needs coords: spawnItem("honse", x, y)'
-      overworld.spawnHonse(x, y)
-      return `spawned honse at ${x}, ${y}`
-    case 'rock':
-      if (x === undefined || y === undefined) return 'rock needs coords: spawnItem("rock", x, y)'
-      overworld.spawnRockFormation(x, y)
-      return `spawned rock formation at ${x}, ${y}`
-    case 'crate':
-      if (x === undefined || y === undefined) return 'crate needs coords: spawnItem("crate", x, y)'
-      overworld.spawnCrate(x, y)
-      return `spawned crate at ${x}, ${y}`
-    case 'coyote':
-      if (x === undefined || y === undefined) return 'coyote needs coords: spawnItem("coyote", x, y)'
-      overworld.spawnCoyote(x, y)
-      return `spawned coyote at ${x}, ${y}`
-    case 'tumbleweed': {
-      if (x !== undefined && y !== undefined) {
-        spawnTumbleweed(overworld, x, y, true)
-        return `spawned tumbleweed at ${x}, ${y}`
-      }
-      // No coords: drop one just west of the player so it rolls past them.
-      const p = overworld.getPlayerPos()
-      spawnTumbleweed(overworld, p.x - 200, p.y, true)
-      return `spawned tumbleweed near player (${Math.round(p.x - 200)}, ${Math.round(p.y)})`
-    }
-    default:
-      return `can't spawn "${name}". spawnable: horse, rock, crate, tumbleweed, coyote`
-  }
+  const entry = SPAWNABLE[name]
+  if (!entry) return `can't spawn "${name}". spawnable: ${Object.keys(SPAWNABLE).join(', ')}`
+  const pos = x !== undefined && y !== undefined ? { x, y } : entry.defaultPos?.(overworld)
+  if (!pos) return `${name} needs coords: spawnItem("${name}", x, y)`
+  entry.spawn(overworld, pos.x, pos.y)
+  return `spawned ${name} at ${Math.round(pos.x)}, ${Math.round(pos.y)}`
 }
 
 // Grow the world outward in one direction by `amount` pixels. The new land is
@@ -229,7 +279,7 @@ window.growWorld = (direction: string, amount: number) => {
   }
   const overworld = game.scene.getScene('Overworld') as Overworld | undefined
   if (!overworld) return 'Overworld scene not active'
-  const added = overworld.growWorld(direction as 'west' | 'east' | 'north' | 'south', amount)
+  const added = overworld.devGrowWorld(direction as 'west' | 'east' | 'north' | 'south', amount)
   const b = state.worldBounds
   return `grew ${direction} by ${added}px — world is now ${b.width}×${b.height} (origin ${b.minX}, ${b.minY})`
 }

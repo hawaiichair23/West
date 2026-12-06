@@ -1,213 +1,119 @@
 import Phaser from 'phaser'
 import { COLORS } from '../colors'
 import { state } from '../game/state'
+import { sharedState } from '../game/sharedState'
+import { submitIntent } from '../game/intents'
 import { BanditController } from '../world/banditController'
-import { makeRng } from '../world/gen'
-import type { WalkableInteriorHandle } from './WalkableInterior'
+import { MANACLED_INTERACT_RANGE, type Bandit } from '../world/bandit'
+import { worldRoll } from '../game/rng'
+import { isSimulating } from '../game/net/session'
+import { bulletsIn, fireHostile } from '../game/combat'
+import { INTERIOR_MANACLE_ICON_DY, INTERIOR_MANACLE_ICON_SCALE, INTERIOR_PLAYER_SCALE } from '../game/interiors'
+import type { ItemType } from '../items/types'
 
 const BANDIT_SPAWN_CHANCE = 0.06
 const BANDIT_CORNER_INSET = 10
 const BANDIT_WAKE_DELAY_MS = 1500
-const MANACLED_INTERACT_RANGE = 80
-const MANACLED_RANGE_SQ = MANACLED_INTERACT_RANGE * MANACLED_INTERACT_RANGE
-const BODY_LOOT_RANGE_SQ = 80 * 80
-const BULLET_DAMAGE = 5
-const BULLET_HIT_SQ = 24 * 24
+const MENU_PROMPT_DY = 24
+const BODY_PROMPT_TOP = 12
+const MANACLED_PROMPT_TOP = 24
 
-export function attachInteriorBandits(
-  scene: Phaser.Scene,
-  handle: WalkableInteriorHandle,
-  stateKey: string,
-  structureIndex: number,
-  moduleUpdates: (() => void)[],
-  moduleCleanups: (() => void)[],
-) {
-  const banditSpawnRng = makeRng(state.worldSeed + structureIndex * 53 + 11)
-  const lootRng = makeRng(state.worldSeed + structureIndex * 59 + 13)
-  const dodgeRng = makeRng(state.worldSeed + structureIndex * 67 + 17)
-  const identityRng = makeRng(state.worldSeed + structureIndex * 71 + 19)
+export interface RoomBanditDeps {
+  scene: Phaser.Scene
+  stateKey: string
+  banditFree: boolean
+  collidesAt: (px: number, py: number) => boolean
+  floorBounds: { left: number; top: number; right: number; bottom: number }
+  dropItem: (x: number, y: number, type: ItemType, count: number) => void
+}
 
+export function createRoomBandits(deps: RoomBanditDeps): BanditController {
   const banditCtrl = new BanditController({
-    scene,
-    interiorKey: stateKey,
-    getPlayer: handle.getPlayer,
-    collidesAt: handle.collidesAt,
+    scene: deps.scene,
+    interiorKey: deps.stateKey,
+    collidesAt: deps.collidesAt,
     blocksLineOfSight: () => false,
-    fireHostile: handle.fireHostile,
-    getPlayerBullets: handle.getPlayerBullets,
-    lootRng,
-    dodgeRng,
-    identityRng,
+    fireHostile: (bx, by, dirX, dirY) => fireHostile(deps.stateKey, bx, by, dirX, dirY),
+    getPlayerBullets: () => bulletsIn(deps.stateKey).filter(b => b.owner !== null),
     getTetherAnchor: () => null,
-    playerSafe: () => false,
     ignoreRange: true,
-    banditSpriteScale: 4,
+    banditSpriteScale: INTERIOR_PLAYER_SCALE,
     manacleOutlineColor: COLORS.worldBg,
     banditOutlineColor: COLORS.black,
-    manacleIconScale: 2,
-    manacleIconDY: -32,
-    onBanditKilled: (id, wasManacled) => {
-      if (wasManacled) {
-        const body = state.banditBodies.find(b => b.id === id)
-        if (body) handle.dropItem(body.x, body.y, 'manacles', 1)
-      }
+    manacleIconScale: INTERIOR_MANACLE_ICON_SCALE,
+    manacleIconDY: INTERIOR_MANACLE_ICON_DY,
+    onBanditKilled: (body, wasManacled) => {
+      if (wasManacled) deps.dropItem(body.x, body.y, 'manacles', 1)
     },
   })
 
-  if (!state.interiorBanditRolled[stateKey]) {
-    state.interiorBanditRolled[stateKey] = true
-    if (banditSpawnRng() < BANDIT_SPAWN_CHANCE) {
-      const fb = handle.floorBounds
+  if (isSimulating() && !state.interiorBanditRolled[deps.stateKey]) {
+    state.interiorBanditRolled[deps.stateKey] = true
+    if (!deps.banditFree && sharedState.enemiesEnabled() && worldRoll() < BANDIT_SPAWN_CHANCE) {
+      const fb = deps.floorBounds
       const corners = [
         { x: fb.left + BANDIT_CORNER_INSET, y: fb.top + BANDIT_CORNER_INSET },
         { x: fb.right - BANDIT_CORNER_INSET, y: fb.top + BANDIT_CORNER_INSET },
         { x: fb.left + BANDIT_CORNER_INSET, y: fb.bottom - BANDIT_CORNER_INSET },
         { x: fb.right - BANDIT_CORNER_INSET, y: fb.bottom - BANDIT_CORNER_INSET },
       ]
-      const corner = corners[Math.floor(banditSpawnRng() * corners.length)]
-      banditCtrl.spawnBandit(corner.x, corner.y)
-      const scoped = banditCtrl.scopedBandits()
-      if (scoped.length > 0) {
-        scoped[0].active = true
-        scoped[0].wakeDelayUntil = state.gameTime + BANDIT_WAKE_DELAY_MS
-      }
+      const corner = corners[Math.floor(worldRoll() * corners.length)]
+      const ba = banditCtrl.spawnBandit(corner.x, corner.y)
+      ba.active = true
+      ba.wakeDelayUntil = state.gameTime + BANDIT_WAKE_DELAY_MS
     }
   } else {
     banditCtrl.rehydrateSprites()
-    const scoped = banditCtrl.scopedBandits()
-    for (const ba of scoped) {
+    for (const ba of banditCtrl.scopedBandits()) {
       if (!ba.manacled && !ba.dying) ba.wakeDelayUntil = state.gameTime + BANDIT_WAKE_DELAY_MS
     }
   }
+  return banditCtrl
+}
 
-  handle.setBulletHitTest((b) => {
-    const scoped = banditCtrl.scopedBandits()
-    for (let si = 0; si < scoped.length; si++) {
-      const ba = scoped[si]
-      if (ba.dying) continue
-      const cdx = b.x - ba.x
-      const cdy = b.y - (ba.y - 8)
-      if (cdx * cdx + cdy * cdy <= BULLET_HIT_SQ) {
-        banditCtrl.damageBandit(si, BULLET_DAMAGE, b.x - b.vx, b.y - b.vy, true, false)
-        return true
-      }
-    }
-    return false
+export interface BanditPresenceHooks {
+  playerPos: () => { x: number; y: number }
+  clickInterceptors: Array<(wx: number, wy: number, pointer: Phaser.Input.Pointer) => boolean>
+  ePromptScanners: Array<(px: number, py: number) => { x: number; y: number; topOffset: number; distSq: number } | null>
+  eKeyInterceptors: Array<(px: number, py: number) => boolean>
+}
+
+export function attachBanditPresence(scene: Phaser.Scene, banditCtrl: BanditController, hooks: BanditPresenceHooks) {
+  hooks.clickInterceptors.push((wx, wy) => {
+    if (submitIntent({ kind: 'manacle', x: wx, y: wy })) return true
+    const pp = hooks.playerPos()
+    if (banditCtrl.openNearestBody(pp.x, pp.y)) return true
+    const ba = banditCtrl.manacledAt(wx, wy)
+    if (!ba) return false
+    if (distSq(ba, pp.x, pp.y) <= MANACLED_INTERACT_RANGE * MANACLED_INTERACT_RANGE) openManacledMenu(scene, banditCtrl, ba)
+    return true
   })
 
-  moduleUpdates.push(() => {
-    handle.update(scene.game.loop.delta)
-    banditCtrl.update(scene.game.loop.delta)
-  })
-  moduleCleanups.push(() => {
-    handle.onCleanup()
-    banditCtrl.destroy()
-  })
-
-  handle.clickInterceptors.push((wx, wy, _pointer) => {
-    const slotIdx = state.selectedInventorySlot
-    const stack = state.inventory[slotIdx]
-    if (stack && banditCtrl.tryManacle(wx, wy, stack, slotIdx)) return true
-
-    if (banditCtrl.tryLootBody(wx, wy)) return true
-
-    const scopedIdx = banditCtrl.tryClickManacled(wx, wy)
-    if (scopedIdx !== null) {
-      const pp = handle.getPlayer()
-      const scoped = banditCtrl.scopedBandits()
-      const ba = scoped[scopedIdx]
-      if (!ba) return true
-      const dx = ba.x - pp.x
-      const dy = ba.y - pp.y
-      if (dx * dx + dy * dy > MANACLED_RANGE_SQ) return true
-      openManacledMenu(scene, banditCtrl, handle, scopedIdx, ba.x, ba.y)
-      return true
-    }
-    return false
-  })
-
-  handle.ePromptScanners.push((px, py) => {
-    for (const b of state.banditBodies) {
-      if (b.interiorKey !== stateKey) continue
-      if (b.carried) continue
-      const dx = b.x - px
-      const dy = b.y - py
-      const distSq = dx * dx + dy * dy
-      if (distSq <= BODY_LOOT_RANGE_SQ) return { x: b.x, y: b.y, topOffset: 12, distSq }
-    }
-    const scoped = banditCtrl.scopedBandits()
-    for (let i = 0; i < scoped.length; i++) {
-      const ba = scoped[i]
-      if (!ba.manacled || ba.dying) continue
-      const dx = ba.x - px
-      const dy = ba.y - py
-      const distSq = dx * dx + dy * dy
-      if (distSq <= MANACLED_RANGE_SQ) return { x: ba.x, y: ba.y, topOffset: 24, distSq }
-    }
+  hooks.ePromptScanners.push((px, py) => {
+    const body = banditCtrl.nearestLootableBody(px, py)
+    if (body) return { x: body.x, y: body.y, topOffset: BODY_PROMPT_TOP, distSq: distSq(body, px, py) }
+    const ba = banditCtrl.nearestManacled(px, py)
+    if (ba) return { x: ba.x, y: ba.y, topOffset: MANACLED_PROMPT_TOP, distSq: distSq(ba, px, py) }
     return null
   })
 
-  handle.eKeyInterceptors.push((px, py) => {
-    if (state.carriedBandit) {
-      if (banditCtrl.putDownCarried(px, py + 16)) {
-        handle.destroyCarriedVisual()
-        return true
-      }
-    }
-    return false
-  })
-
-  handle.eKeyInterceptors.push((px, py) => {
-    for (const b of state.banditBodies) {
-      if (b.interiorKey !== stateKey) continue
-      if (b.carried) continue
-      const dx = b.x - px
-      const dy = b.y - py
-      if (dx * dx + dy * dy <= BODY_LOOT_RANGE_SQ) {
-        scene.registry.events.emit('open-body', b.id)
-        return true
-      }
-    }
-    const scoped = banditCtrl.scopedBandits()
-    for (let i = 0; i < scoped.length; i++) {
-      const ba = scoped[i]
-      if (!ba.manacled || ba.dying) continue
-      const dx = ba.x - px
-      const dy = ba.y - py
-      if (dx * dx + dy * dy <= MANACLED_RANGE_SQ) {
-        openManacledMenu(scene, banditCtrl, handle, i, ba.x, ba.y)
-        return true
-      }
-    }
-    return false
+  hooks.eKeyInterceptors.push((px, py) => {
+    if (submitIntent({ kind: 'put-down-bandit' })) return true
+    if (banditCtrl.openNearestBody(px, py)) return true
+    const ba = banditCtrl.nearestManacled(px, py)
+    if (!ba) return false
+    openManacledMenu(scene, banditCtrl, ba)
+    return true
   })
 }
 
-function openManacledMenu(
-  scene: Phaser.Scene,
-  banditCtrl: BanditController,
-  handle: WalkableInteriorHandle,
-  scopedIdx: number,
-  bx: number,
-  by: number,
-) {
+function openManacledMenu(scene: Phaser.Scene, banditCtrl: BanditController, ba: Bandit) {
   const cam = scene.cameras.main
-  const sx = bx - cam.scrollX
-  const sy = by - 24 - cam.scrollY
-  scene.registry.events.emit('open-interact-menu', [
-    { label: 'Inspect', act: () => {
-      const cur = banditCtrl.scopedBandits()[scopedIdx]
-      if (!cur || !cur.contents) return
-      scene.registry.events.emit('open-live-contents', cur.contents, cur.name, cur.x, cur.y)
-    }},
-    { label: 'Pick Up', act: () => {
-      if (banditCtrl.pickUpManacled(scopedIdx)) handle.spawnCarriedVisual()
-    }},
-    { label: 'Remove Manacles', act: () => {
-      if (banditCtrl.unmanacle(scopedIdx)) {
-        state.inventoryAddAnywhere({ type: 'manacles', count: 1 })
-        scene.registry.events.emit('inventory-changed')
-      }
-    }},
-  ], sx, sy)
+  scene.registry.events.emit('open-interact-menu', banditCtrl.manacledMenuOptions(ba.id), ba.x - cam.scrollX, ba.y - MENU_PROMPT_DY - cam.scrollY)
+}
+
+function distSq(p: { x: number; y: number }, px: number, py: number): number {
+  const dx = p.x - px
+  const dy = p.y - py
+  return dx * dx + dy * dy
 }

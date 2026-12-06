@@ -1,34 +1,37 @@
 import { ITEMS, type ItemStack } from '../items/types'
+import type { EntityId } from '../game/sharedState'
+import { blockedPointOnLine, steerToward, type Mover } from './sightline'
+import { homeFocus, nearestTarget, type AiFocus, type AiTarget } from '../game/aiTargets'
+import type { PeerId } from '../game/playerState'
 
-export interface Bandit {
-  x: number
-  y: number
-  vx: number
-  vy: number
+const BANDIT_STEER_PROBE = 24
+
+export interface Bandit extends Mover {
+  id: EntityId
   facingRight: boolean
-  facingLockedUntil: number  // gameTime ms; facing won't flip again until past this
-  active: boolean            // false until the player crosses the aggro radius (or he's shot); holds at spawn while dormant
-  lastInRangeAt: number      // gameTime ms of the last frame the player was within BANDIT_RANGE; drives the give-up timer
-  returningHome: boolean     // true while walking back to spawn after giving up; clears (and goes dormant) on arrival
-  lastPlayerSide: number     // sign of (player.x - b.x) last frame; a flip while dormant means the player crossed his vertical line → wake (he was lying in wait)
-  wakeDelayUntil: number     // gameTime ms; set only on a line-crossing wake — he does nothing until past this, then engages
-  // gameTime ms of the last shot, for fire-rate cooldown
+  facingLockedUntil: number
+  active: boolean
+  lastInRangeAt: number
+  returningHome: boolean
+  lastPlayerSide: number
+  targetPeer: PeerId | null
+  wakeDelayUntil: number
   lastFireAt: number
-  fireDelay: number          // randomized interval until the next shot, re-rolled each shot
-  ammo: number               // rounds left in the magazine; reloads at 0
-  reloadUntil: number        // gameTime ms reload finishes; 0 when not reloading
-  homeX: number              // spawn anchor — fallback retreat when no cover is found
+  fireDelay: number
+  ammo: number
+  reloadUntil: number
+  homeX: number
   homeY: number
-  stuckFrames: number        // consecutive frames blocked while trying to move
+  stuckFrames: number
   health: number
-  hurtUntil: number          // gameTime ms until which the hit (red) flash shows
-  knockbackUntil: number     // gameTime ms until which AI movement yields to knockback
-  dodgeUntil: number         // gameTime ms; while set he commits to a sidestep
-  nextDodgeAt: number        // gameTime ms; can't start another dodge until past this
-  dodgeX: number             // unit dodge direction, held for the dodge window
+  hurtUntil: number
+  knockbackUntil: number
+  dodgeUntil: number
+  nextDodgeAt: number
+  dodgeX: number
   dodgeY: number
-  retreatUntil: number       // gameTime ms; while set he backs away from a melee attacker
-  retreatX: number           // unit retreat direction, held for the retreat window
+  retreatUntil: number
+  retreatX: number
   retreatY: number
   dying: boolean
   manacled: boolean
@@ -85,9 +88,7 @@ const ARRIVE = 8            // close enough to a steer target
 const STUCK_LIMIT = 6
 const FACING_LOCK_MS = 120
 
-// Cover probing: step along a line in this many samples; if any sample is inside
-// an obstacle the far end is considered shielded from the near end.
-const LOS_SAMPLES = 14
+
 // When hunting for cover, sample this many directions around the bandit at this
 // radius and test whether standing there would put an obstacle on the line to
 // the player.
@@ -121,6 +122,8 @@ export const BANDIT_MUZZLE_DY = -8
 export const BANDIT_MANACLE_ICON_DY = -18
 
 export const BODY_LOOT_RANGE = 80
+export const MANACLED_INTERACT_RANGE = 80
+export const BANDIT_BULLET_DAMAGE = 1
 
 
 const NAME_POOLS = {
@@ -212,7 +215,7 @@ const NAME_POOLS = {
   cajun: {
     first: [
       'Alcide', 'Etienne', 'Beauregard', 'Emile', 'Theo', 'Gaston',
-      'Sylvestre', 'Leon',
+      'Sylvester', 'Leon',
     ],
     last: [
       'Boudreaux', 'Thibodeaux', 'LeBlanc', 'Fontenot', 'Doucet',
@@ -323,14 +326,17 @@ export function getBanditBodyAABB(b: Bandit): { x: number; y: number; w: number;
   return { x: b.x - W / 2, y: b.y - H / 2, w: W, h: H }
 }
 
-export function createBandit(x: number, y: number, name: string, bounty: number, interiorKey?: string): Bandit {
+export function createBandit(id: EntityId, x: number, y: number, name: string, bounty: number, interiorKey?: string): Bandit {
   return {
+    id,
     x, y, vx: 0, vy: 0,
+    steerSide: 1,
     facingRight: true, facingLockedUntil: 0,
     active: false,
     lastInRangeAt: 0,
     returningHome: false,
     lastPlayerSide: 0,
+    targetPeer: null,
     wakeDelayUntil: 0,
     lastFireAt: 0,
     fireDelay: BANDIT_FIRE_COOLDOWN_MS,
@@ -421,22 +427,7 @@ export function computeLeadDir(
   return { x: ax / len, y: ay / len }
 }
 
-// Line-of-sight probe: walk from (ax,ay) to (bx,by) in LOS_SAMPLES steps and
-// return the first blocked point, or null if the line is clear. A blocked point
-// means something sits between the two ends — i.e. it's cover relative to (bx,by).
-function blockedPointOnLine(
-  ax: number, ay: number,
-  bx: number, by: number,
-  collidesAt: (px: number, py: number) => boolean,
-): { x: number; y: number } | null {
-  for (let i = 1; i < LOS_SAMPLES; i++) {
-    const t = i / LOS_SAMPLES
-    const x = ax + (bx - ax) * t
-    const y = ay + (by - ay) * t
-    if (collidesAt(x, y)) return { x, y }
-  }
-  return null
-}
+
 
 // Does standing at (x,y) put an obstacle between that spot and the player?
 export function hasCoverAt(
@@ -457,7 +448,6 @@ export function hasCoverAt(
 // as close to it as he can without being inside it.
 function behindSpot(
   coverX: number, coverY: number,
-  b: Bandit,
   player: { x: number; y: number },
   collidesAt: (px: number, py: number) => boolean,
 ): { x: number; y: number } {
@@ -489,7 +479,7 @@ function findCoverSpot(
 ): { x: number; y: number } | null {
   // Already shielded? Tuck behind the obstacle that's doing it. (LOS ignores honses.)
   const onLine = blockedPointOnLine(b.x, b.y, player.x, player.y, los)
-  if (onLine) return behindSpot(onLine.x, onLine.y, b, player, collidesAt)
+  if (onLine) return behindSpot(onLine.x, onLine.y, player, collidesAt)
 
   // Otherwise look around for a spot that would put something on the line.
   for (let i = 0; i < COVER_SCAN_DIRS; i++) {
@@ -567,24 +557,10 @@ function steerTo(
   step: number,
   collidesAt: (px: number, py: number) => boolean,
 ): boolean {
-  let dx = tx - b.x
-  let dy = ty - b.y
-  const dist = Math.sqrt(dx * dx + dy * dy)
-  if (dist <= ARRIVE) { b.vx = 0; b.vy = 0; return false }
-  dx /= dist; dy /= dist
-  b.vx = dx * speed
-  b.vy = dy * speed
-
-  let moved = false
-  if (b.vx !== 0) {
-    const nx = b.x + b.vx * step
-    if (!collidesAt(nx, b.y)) { b.x = nx; moved = true }
-  }
-  if (b.vy !== 0) {
-    const ny = b.y + b.vy * step
-    if (!collidesAt(b.x, ny)) { b.y = ny; moved = true }
-  }
-  return moved
+  const dx = tx - b.x
+  const dy = ty - b.y
+  if (dx * dx + dy * dy <= ARRIVE * ARRIVE) { b.vx = 0; b.vy = 0; return false }
+  return steerToward(b, tx, ty, speed, step, BANDIT_STEER_PROBE, collidesAt)
 }
 
 function updateFacing(b: Bandit, gameTime: number, towardX: number) {
@@ -597,27 +573,29 @@ function updateFacing(b: Bandit, gameTime: number, towardX: number) {
 }
 
 export function updateBandits(
-  bandits: Bandit[],
+  bandits: Iterable<Bandit>,
   dt: number,
   gameTime: number,
   collidesAt: (px: number, py: number) => boolean,
-  // Like collidesAt but ignores honses — used for shooting line-of-sight and cover
-  // checks so a horse is never treated as cover (he'll fire through/at it). Movement
-  // still uses collidesAt, so he won't walk through a horse.
   blocksLineOfSight: (px: number, py: number) => boolean,
-  player: { x: number; y: number; vx: number; vy: number },
+  targets: readonly AiTarget[],
   bulletSpeed: number,
-  fire: (banditIndex: number, dirX: number, dirY: number) => void,
+  fire: (bandit: Bandit, dirX: number, dirY: number) => void,
   threats: Threat[],
   rng: () => number,
-  getTetherAnchor: (banditIndex: number) => { x: number; y: number } | null,
-  playerSafe: boolean,
+  getTetherAnchor: (bandit: Bandit) => { x: number; y: number } | null,
   ignoreRange = false,
 ) {
   const step = dt / 1000
-  for (let i = 0; i < bandits.length; i++) {
-    const b = bandits[i]
+  for (const b of bandits) {
     if (b.dying) continue
+    const target = nearestTarget(targets, b.x, b.y, t => !t.safe) ?? nearestTarget(targets, b.x, b.y)
+    if (target?.peerId !== b.targetPeer) {
+      b.targetPeer = target?.peerId ?? null
+      b.lastPlayerSide = 0
+    }
+    const player: AiFocus = target ?? homeFocus(b.homeX, b.homeY)
+    const playerSafe = player.safe
     if (b.manacled) { b.vx = 0; b.vy = 0; continue }
     const hasGun = b.contents !== null && b.contents.some(s => s && ITEMS[s.type]?.gunSpread != null)
     const hasAmmo = b.contents !== null && b.contents.some(s => s && (s.type === 'ammo' || s.type === 'colt_ammo'))
@@ -635,9 +613,6 @@ export function updateBandits(
       continue
     }
 
-
-
-    // Knockback window: carry the impulse velocity into position, skip AI.
     if (gameTime < b.knockbackUntil) {
       const nx = b.x + b.vx * step
       if (!collidesAt(nx, b.y)) b.x = nx
@@ -646,11 +621,7 @@ export function updateBandits(
       continue
     }
 
-    // Roped: he fights the leash like the coyote — bolts away from the player with
-    // the rope pull added on top, capped so he can't cross the leash. This replaces
-    // his combat AI (a roped man is struggling, not shooting). Velocity-integrated,
-    // never teleported; knockback above still interrupts.
-    const tether = getTetherAnchor(i)
+    const tether = getTetherAnchor(b)
     if (tether) {
       const fdx = b.x - player.x
       const fdy = b.y - player.y
@@ -668,7 +639,6 @@ export function updateBandits(
         const ny2 = b.y + vy * step
         if (!collidesAt(b.x, ny2)) b.y = ny2
       }
-      // hard leash cap: never past ROPED_LEASH_MAX from the tether
       const rx = b.x - tether.x
       const ry = b.y - tether.y
       const dsq = rx * rx + ry * ry
@@ -681,9 +651,6 @@ export function updateBandits(
       continue
     }
 
-    // Player in a safe zone: the bandit disengages. An active bandit heads back
-    // to spawn (the existing returningHome machinery walks him home and resets
-    // to dormant); a dormant one just holds. Either way he won't pursue or fire.
     if (playerSafe) {
       if (b.active) b.returningHome = true
       else {
@@ -697,32 +664,20 @@ export function updateBandits(
     const dy = player.y - b.y
     const dist = Math.sqrt(dx * dx + dy * dy)
 
-    // ---- Dormant: hold at spawn until provoked ----
-    // Wakes when the player comes within BANDIT_AGGRO_RANGE, OR when the player
-    // crosses his vertical line (his X) from either side at any distance — he's
-    // lying in wait and breaks cover the moment someone slips past him. Once active
-    // he stays active. Taking a hit also wakes him (see the damage path).
     if (!b.active) {
-      const side = Math.sign(dx)   // which side of his X the player is on this frame
-      // A crossing: the player was on one side last frame and the opposite side now.
+      const side = Math.sign(dx)
       const crossedLine = b.lastPlayerSide !== 0 && side !== 0 && side !== b.lastPlayerSide && dist <= LINE_WAKE_MAX_DIST
       b.lastPlayerSide = side
       if (dist <= BANDIT_AGGRO_RANGE || crossedLine) {
         b.active = true
-        // Only a line-crossing wake gets the hold; a proximity wake engages at once.
         if (crossedLine && dist > BANDIT_AGGRO_RANGE) b.wakeDelayUntil = gameTime + LINE_WAKE_DELAY_MS
       } else {
-        updateFacing(b, gameTime, player.x)   // watch the player, but don't move or shoot
+        updateFacing(b, gameTime, player.x)
         b.vx = 0; b.vy = 0
         continue
       }
     }
 
-    // ---- De-aggro: give up the chase if the player stays out of contact ----
-    // While active, every frame the player is within BANDIT_RANGE refreshes the
-    // contact timer. Out of range past GIVE_UP_MS → he stops chasing and walks
-    // back to spawn. If the player re-enters range during the walk back, he
-    // aborts the return and re-engages. On reaching home he goes fully dormant.
     if (!playerSafe && (ignoreRange || dist <= BANDIT_RANGE)) {
       b.lastInRangeAt = gameTime
       b.returningHome = false
@@ -734,10 +689,9 @@ export function updateBandits(
       const hdx = b.homeX - b.x
       const hdy = b.homeY - b.y
       if (hdx * hdx + hdy * hdy <= HOME_ARRIVE_DIST * HOME_ARRIVE_DIST) {
-        // arrived — reset to dormant, watching for the next provocation
         b.active = false
         b.returningHome = false
-        b.lastPlayerSide = 0   // don't let a stale side instantly re-trigger the crossing wake
+        b.lastPlayerSide = 0
         b.vx = 0; b.vy = 0
         updateFacing(b, gameTime, player.x)
         continue
@@ -747,19 +701,11 @@ export function updateBandits(
       continue
     }
 
-
-    // ---- Line-wake hold: just woken by a crossing → do nothing for the delay ----
-    // Frozen completely (no facing, no move, no fire) until the beat passes, then
-    // normal AI resumes. Knockback (handled above) still interrupts this.
     if (gameTime < b.wakeDelayUntil) {
       b.vx = 0; b.vy = 0
       continue
     }
 
-    // ---- Melee retreat: swung at → scramble away (overrides other movement) ----
-    // He moves under his own power via steerTo along the held away-direction, so
-    // he rounds obstacles instead of being shoved through them. Outlasts the brief
-    // knockback shove, which is handled above.
     if (gameTime < b.retreatUntil) {
       updateFacing(b, gameTime, player.x)
       const tx = b.x + b.retreatX * 1000
@@ -768,12 +714,6 @@ export function updateBandits(
       continue
     }
 
-    // ---- Dodge incoming player bullets (reflex; overrides other movement) ----
-    // Spot a fresh threat → commit to a sidestep for a short window. While that
-    // window is live, the sidestep is the only movement; his aim/cover logic
-    // resumes once it lapses. He still can't act during knockback (handled above).
-    // He can ONLY dodge when the player is far enough away — up close, shots are on
-    // him too fast to react to, so rushing him denies the dodge.
     if (gameTime >= b.dodgeUntil && gameTime >= b.nextDodgeAt && dist > DODGE_MIN_PLAYER_DIST) {
       const d = pickDodge(b, threats, rng)
       if (d) {
@@ -791,26 +731,20 @@ export function updateBandits(
       continue
     }
 
-    // ---- Reloading: seek cover, then hold ----
     if (b.reloadUntil !== 0) {
       if (gameTime >= b.reloadUntil) {
-        // reload done
         b.reloadUntil = 0
         b.ammo = BANDIT_MAG_SIZE
       } else {
         updateFacing(b, gameTime, player.x)
         const spot = findCoverSpot(b, player, collidesAt, blocksLineOfSight)
         const target = spot ?? { x: b.homeX, y: b.homeY }
-        // Keep closing on the cover target until he's actually pressed up against
-        // it — not just the moment he first has any line-of-sight block. This is
-        // what makes him hug the obstacle and cut the angle instead of loitering.
         const tdx = target.x - b.x
         const tdy = target.y - b.y
         const atCover = (tdx * tdx + tdy * tdy) <= COVER_HUG_DIST * COVER_HUG_DIST
         if (!(atCover && hasCoverAt(b.x, b.y, player, blocksLineOfSight))) {
           const moved = steerTo(b, target.x, target.y, WALK_SPEED, step, collidesAt)
           if (!moved && (b.vx !== 0 || b.vy !== 0)) {
-            // wedged; nudge so he doesn't grind a corner forever
             if (++b.stuckFrames >= STUCK_LIMIT) b.stuckFrames = 0
           } else {
             b.stuckFrames = 0
@@ -822,7 +756,6 @@ export function updateBandits(
       }
     }
 
-    // ---- Out of range: close the distance toward the player ----
     const inRange = ignoreRange || dist <= BANDIT_RANGE
     if (!inRange) {
       updateFacing(b, gameTime, player.x)
@@ -830,18 +763,14 @@ export function updateBandits(
       continue
     }
 
-    // ---- In range: hold the standoff ring, strafe to keep a live angle ----
     updateFacing(b, gameTime, player.x)
     if (dist > STANDOFF + STANDOFF_BAND) {
-      // too far — move in
       steerTo(b, player.x, player.y, WALK_SPEED, step, collidesAt)
     } else if (dist < STANDOFF - STANDOFF_BAND) {
-      // too close — back straight off, away from the player
       const tx = b.x - (dx / (dist || 1)) * 50
       const ty = b.y - (dy / (dist || 1)) * 50
       steerTo(b, tx, ty, WALK_SPEED, step, collidesAt)
     } else {
-      // in the band — strafe perpendicular to the player to keep moving
       const nx = -(dy / (dist || 1))
       const ny = (dx / (dist || 1))
       const tx = b.x + nx * STRAFE_SPEED
@@ -850,21 +779,17 @@ export function updateBandits(
       if (!moved) { b.vx = 0; b.vy = 0 }
     }
 
-    // ---- Fire ----
     if (b.manacled) continue
     if (disarmed) continue
     if (gameTime - b.lastFireAt < b.fireDelay) continue
-    // only shoot if there's a clear line to the player (honses don't count as cover)
     if (hasCoverAt(b.x, b.y, player, blocksLineOfSight)) continue
-    // Aim from the muzzle (where the bullet actually spawns), not his center, so
-    // the computed lead matches the real shot origin.
     const dir = computeLeadDir(b.x, b.y + BANDIT_MUZZLE_DY, player.x, player.y, player.vx, player.vy, bulletSpeed)
     if (!dir) continue
 
     b.lastFireAt = gameTime
     b.fireDelay = BANDIT_FIRE_COOLDOWN_MS + rng() * BANDIT_FIRE_JITTER_MS
     b.ammo -= 1
-    fire(i, dir.x, dir.y)
+    fire(b, dir.x, dir.y)
     if (b.ammo <= 0) b.reloadUntil = gameTime + BANDIT_RELOAD_MS
   }
 }

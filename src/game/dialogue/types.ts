@@ -1,12 +1,12 @@
 import { state } from '../state'
+import type { PlayerState } from '../playerState'
 import type { WorldCommand } from './worldCommands'
-import type Phaser from 'phaser'
 
 export interface DialogueContext {
   state: typeof state
+  player: PlayerState
   npcX?: number
   npcY?: number
-  events?: Phaser.Events.EventEmitter
 }
 
 export interface DialogueOption {

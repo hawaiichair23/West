@@ -8,15 +8,7 @@ const hexStr = (n: number) => '#' + n.toString(16).padStart(6, '0').toUpperCase(
 
 export type Sprite = (string | null)[][]
 
-function mirrorSprite(sprite: Sprite, mirrorAt = 32): Sprite {
-  return sprite.map(row => {
-    const newRow = [...row]
-    for (let x = mirrorAt; x < row.length; x++) {
-      newRow[x] = row[mirrorAt - 1 - (x - mirrorAt)]
-    }
-    return newRow
-  })
-}
+
 
 const _ = null
 
@@ -246,7 +238,7 @@ export const GOLD_COIN: Sprite = [
 // ---- PLAYER ----
 const SK = '#c48d5f'
 const RD = hexStr(COLORS.playerShirt)
-const GN = '#228822'
+
 const BT = '#553311'
 const HR = '#1A0F08'
 
@@ -271,6 +263,13 @@ export const PLAYER: Sprite = [
 
 // Solid-red silhouette 
 export const PLAYER_HURT: Sprite = PLAYER.map(row => row.map(cell => cell === _ ? _ : RD))
+
+const RD2 = hexStr(COLORS.peerShirt2)
+const RD3 = hexStr(COLORS.peerShirt3)
+const RD4 = hexStr(COLORS.peerShirt4)
+export const PLAYER_P2: Sprite = PLAYER.map(row => row.map(c => c === RD ? RD2 : c))
+export const PLAYER_P3: Sprite = PLAYER.map(row => row.map(c => c === RD ? RD3 : c))
+export const PLAYER_P4: Sprite = PLAYER.map(row => row.map(c => c === RD ? RD4 : c))
 
 const MN_SHIRT = '#c8bea8'
 const MN_PANT = '#6B4A2E'
@@ -415,8 +414,8 @@ const sltD = '#503b2d'   // gap
 export const WOOD_WALL: Sprite = [
   [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
   [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
-  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD],
-  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
   [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD],
   [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD],
   [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM,sltD],
@@ -444,8 +443,8 @@ export const WOOD_WALL: Sprite = [
 export const WOOD_WALL_HALF: Sprite = [
   [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltM,sltM],
   [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltM,sltM],
-  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
-  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltM,sltM],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltM,sltM],
   [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
   [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
   [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
@@ -476,8 +475,6 @@ export const WOOD_WALL_V: Sprite = [
   [sltC,sltC,sltC,sltC,sltC,sltC],
   [sltC,sltC,sltC,sltC,sltC,sltC],
   [sltC,sltC,sltC,sltC,sltC,sltC],
-  [sltC,sltC,sltC,sltC,sltC,sltC],
-  [sltC,sltC,sltC,sltC,sltC,sltC],
   [sltM,sltM,sltM,sltM,sltM,sltM],
   [sltM,sltM,sltM,sltM,sltM,sltM],
   [sltM,sltM,sltM,sltM,sltM,sltM],
@@ -495,6 +492,117 @@ export const WOOD_WALL_V: Sprite = [
   [sltM,sltM,sltM,sltM,sltM,sltM],
   [sltM,sltM,sltM,sltM,sltM,sltM],
   [sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM],
+]
+
+export const WOOD_WALL_UPRIGHT: Sprite = [
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+]
+
+export const WOOD_WALL_UPRIGHT_SHORT: Sprite = [
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltM],
+]
+
+export const WOOD_WALL_RAIL: Sprite = [
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+]
+
+export const WOOD_WALL_RAIL_SHORT: Sprite = [
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+  [sltM,sltM,sltM,sltM,sltM,sltM,sltM,sltM],
+]
+
+export const ITEM_WOOD_WALL: Sprite = [
+  [sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC,sltC],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD],
+  [sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD,sltM,sltM,sltM,sltD],
 ]
 
 // ---- WELL ----
@@ -1074,31 +1182,7 @@ export function recolorHouseRoof(roofMain: string, roofStripe: string, wall: str
   return sprite.map(row => row.map(cell => (cell ? (map[cell] ?? cell) : cell)))
 }
 
-function hexToHsl(hex: string): [number, number, number] {
-  const r = parseInt(hex.slice(1, 3), 16) / 255
-  const g = parseInt(hex.slice(3, 5), 16) / 255
-  const b = parseInt(hex.slice(5, 7), 16) / 255
-  const max = Math.max(r, g, b), min = Math.min(r, g, b)
-  const l = (max + min) / 2
-  if (max === min) return [0, 0, l]
-  const d = max - min
-  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
-  let h = 0
-  if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6
-  else if (max === g) h = ((b - r) / d + 2) / 6
-  else h = ((r - g) / d + 4) / 6
-  return [h, s, l]
-}
 
-function hslToHex(h: number, s: number, l: number): string {
-  const f = (n: number) => {
-    const k = (n + h * 12) % 12
-    const a = s * Math.min(l, 1 - l)
-    const v = l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))
-    return Math.round(v * 255).toString(16).padStart(2, '0')
-  }
-  return '#' + f(0) + f(8) + f(4)
-}
 
 let _longhouseRoofTokens: Set<string> | null = null
 let _longhouseWallTokens: Set<string> | null = null
@@ -1378,7 +1462,7 @@ const svH = '#653d18'   // handle wood
 const svM = '#777777'   // metal scoop
 const svD = '#444444'   // metal shadow
 // Cursor — solid gold arrow, classic pointer shape. 8x8. Tip at (0,0) top-left.
-const curG = '#D4A017'   // gold
+
 // Grab cursor — for hovering over interactive things
 
 export const CURSOR_GRAB: Sprite = [
@@ -1404,6 +1488,18 @@ export const CURSOR_X: Sprite = [
   [_,xR,xR,_,_,xR,xR,_],
   [xR,xR,_,_,_,_,xR,xR],
   [xR,_,_,_,_,_,_,xR],
+]
+
+// I-beam cursor
+export const CURSOR_TEXT: Sprite = [
+  [_,wwW,wwW,_,wwW,wwW,_,_],
+  [_,_,_,wwW,_,_,_,_],
+  [_,_,_,wwW,_,_,_,_],
+  [_,_,_,wwW,_,_,_,_],
+  [_,_,_,wwW,_,_,_,_],
+  [_,_,_,wwW,_,_,_,_],
+  [_,_,_,wwW,_,_,_,_],
+  [_,wwW,wwW,_,wwW,wwW,_,_],
 ]
 
 export const CURSOR: Sprite = [
@@ -2166,6 +2262,25 @@ export const ITEM_GOLD_BAR: Sprite = [
   [_,_,gbD,gbD,gbD,gbD,_,_,_,_,_,_,_,_],
 ]
 
+
+
+const blClapper = '#4A3420'
+export const ITEM_BELL: Sprite = [
+  [_,_,_,_,_,gbD,gbD,_,_,_,_,_],
+  [_,_,_,_,gbD,_,_,gbD,_,_,_,_],
+  [_,_,_,_,gbD,gbD,gbD,gbD,_,_,_,_],
+  [_,_,_,gbD,gbM,gbL,gbL,gbM,gbD,_,_,_],
+  [_,_,_,gbD,gbM,gbHi,gbL,gbM,gbD,_,_,_],
+  [_,_,gbD,gbM,gbM,gbHi,gbL,gbM,gbM,gbD,_,_],
+  [_,_,gbD,gbM,gbM,gbHi,gbL,gbM,gbM,gbD,_,_],
+  [_,_,gbD,gbM,gbM,gbL,gbL,gbM,gbM,gbD,_,_],
+  [_,gbD,gbM,gbM,gbM,gbL,gbM,gbM,gbM,gbM,gbD,_],
+  [_,gbD,gbM,gbM,gbM,gbM,gbM,gbM,gbM,gbM,gbD,_],
+  [gbD,gbL,gbL,gbL,gbL,gbL,gbL,gbL,gbL,gbL,gbL,gbD],
+  [_,gbD,gbD,gbD,gbD,gbD,gbD,gbD,gbD,gbD,gbD,_],
+  [_,_,_,_,_,blClapper,blClapper,_,_,_,_,_],
+]
+
 const bdW = '#8B6B3E'
 const bdH = '#5C3A1A'
 const bdI = '#9A9A9F'
@@ -2207,17 +2322,21 @@ export const ITEM_SHOVEL: Sprite = [
 ]
 
 const mlH = '#9C7A4A'
-const mlL = '#7A5A38'
-const mlD = '#4A3420'
+
 export const ITEM_MALLET: Sprite = [
-  [_,_,mlL,mlL,mlL,mlL,_,_],
-  [_,mlL,mlD,mlD,mlD,mlD,mlL,_],
-  [_,mlL,mlD,mlD,mlD,mlD,mlL,_],
-  [_,_,mlL,mlH,mlH,mlL,_,_],
-  [_,_,_,mlH,mlH,_,_,_],
-  [_,_,_,mlH,mlH,_,_,_],
-  [_,_,_,mlH,mlH,_,_,_],
-  [_,_,_,mlH,mlH,_,_,_],
+  [_,mlH,mlH,mlH,mlH,mlH,mlH,_,_],
+  [mlH,mlH,mlH,mlH,mlH,mlH,mlH,mlH,_],
+  [mlH,mlH,mlH,mlH,mlH,mlH,mlH,mlH,_],
+  [mlH,mlH,mlH,mlH,mlH,mlH,mlH,mlH,_],
+  [_,mlH,mlH,mlH,mlH,mlH,mlH,_,_],
+  [_,_,_,mlH,mlH,mlH,_,_,_],
+  [_,_,_,mlH,mlH,mlH,_,_,_],
+  [_,_,_,mlH,mlH,mlH,_,_,_],
+  [_,_,_,mlH,mlH,mlH,_,_,_],
+  [_,_,_,mlH,mlH,mlH,_,_,_],
+  [_,_,_,mlH,mlH,mlH,_,_,_],
+  [_,_,_,mlH,mlH,mlH,_,_,_],
+  [_,_,_,_,mlH,_,_,_,_],
 ]
 
 // Axe
@@ -2832,6 +2951,76 @@ export const CEDAR_POST_V: Sprite = [
   [_,_,_,fcM,fcG,_,_,_],
 ]
 
+export const POST_UPRIGHT: Sprite = [
+  [_,psM,_,_,_,_,_,_],
+  [psM,psL,psM,_,_,_,_,_],
+  [psM,psL,psM,_,_,_,_,_],
+  [psM,psM,psL,_,_,_,_,_],
+  [psM,psL,psM,_,_,_,_,_],
+  [psM,psL,psM,_,_,_,_,_],
+  [psM,psL,psD,_,_,_,_,_],
+  [psM,psM,psG,_,_,_,_,_],
+]
+
+export const CEDAR_POST_UPRIGHT: Sprite = [
+  [_,fcM,_,_,_,_,_,_],
+  [fcM,fcL,fcM,_,_,_,_,_],
+  [fcM,fcL,fcM,_,_,_,_,_],
+  [fcM,fcM,fcL,_,_,_,_,_],
+  [fcM,fcL,fcM,_,_,_,_,_],
+  [fcM,fcL,fcM,_,_,_,_,_],
+  [fcM,fcL,fcD,_,_,_,_,_],
+  [fcM,fcM,fcG,_,_,_,_,_],
+]
+
+export const IRON_POST_UPRIGHT: Sprite = [
+  [_,ipM,_,_,_,_,_,_],
+  [ipM,ipM,ipM,_,_,_,_,_],
+  [_,ipM,_,_,_,_,_,_],
+  [ipD,ipL,ipD,_,_,_,_,_],
+  [ipM,ipL,ipM,_,_,_,_,_],
+  [ipM,ipM,ipL,_,_,_,_,_],
+  [ipM,ipL,ipM,_,_,_,_,_],
+  [ipD,ipL,ipD,_,_,_,_,_],
+  [ipD,ipL,ipD,_,_,_,_,_],
+  [ipD,ipM,ipG,_,_,_,_,_],
+]
+
+export const POST_RAIL: Sprite = [
+  [_,_,_,_,_,_,_,_],
+  [_,_,_,_,_,_,_,_],
+  [_,_,_,_,_,_,_,_],
+  [psM,psM,psL,psL,psL,psL,psL,psM],
+  [psG,psD,psM,psM,psM,psM,psD,psD],
+  [_,_,_,_,_,_,_,_],
+  [_,_,_,_,_,_,_,_],
+  [_,_,_,_,_,_,_,_],
+]
+
+export const CEDAR_POST_RAIL: Sprite = [
+  [_,_,_,_,_,_,_,_],
+  [_,_,_,_,_,_,_,_],
+  [_,_,_,_,_,_,_,_],
+  [fcM,fcM,fcL,fcL,fcL,fcL,fcL,fcM],
+  [fcG,fcD,fcM,fcM,fcM,fcM,fcD,fcD],
+  [_,_,_,_,_,_,_,_],
+  [_,_,_,_,_,_,_,_],
+  [_,_,_,_,_,_,_,_],
+]
+
+export const IRON_POST_RAIL: Sprite = [
+  [_,_,_,_,_,_,_,_,_,_],
+  [_,_,_,_,_,_,_,_,_,_],
+  [_,_,_,_,_,_,_,_,_,_],
+  [_,_,_,_,_,_,_,_,_,_],
+  [_,_,_,_,_,_,_,_,_,_],
+  [ipM,ipM,ipM,ipL,ipL,ipL,ipL,ipL,_,_],
+  [ipG,ipG,ipD,ipM,ipM,ipM,ipM,ipD,ipD,ipD],
+  [_,_,_,_,_,_,_,_,_,_],
+  [_,_,_,_,_,_,_,_,_,_],
+  [_,_,_,_,_,_,_,_,_,_],
+]
+
 // Plank
 const plL = '#d1b281'   // plank light (sunlit board face)
 const plM = '#bb9967'   // plank mid (main)
@@ -2925,8 +3114,6 @@ export const ITEM_CRAFTING_CART: Sprite = [
   [_, _, psD, _, _, psD, _, _],
 ]
 
-// Fence gate: placeholder — two end posts with two horizontal rails between.
-// 8x8, post palette.
 export const ITEM_FENCE_GATE: Sprite = [
   [psM,psM,_,_,_,_,_,_,_,_,psM,psM],
   [psL,psL,psD,psD,psD,psD,psD,psD,psD,psD,psL,psL],
@@ -2937,6 +3124,18 @@ export const ITEM_FENCE_GATE: Sprite = [
   [psM,psM,_,_,_,_,_,_,_,_,psM,psM],
   [psD,psD,_,_,_,_,_,_,_,_,psD,psD],
 ]
+
+function leadingSolidColumns(sprite: Sprite): number {
+  let n = 0
+  while (n < sprite[0].length && sprite.every(row => row[n] !== null)) n++
+  return n
+}
+
+export const FENCE_GATE_POST_W = leadingSolidColumns(ITEM_FENCE_GATE)
+export const FENCE_GATE_RAIL_ROWS: readonly number[] = ITEM_FENCE_GATE.flatMap((row, i) => row[FENCE_GATE_POST_W] !== null ? [i] : [])
+export const FENCE_GATE_POST: Sprite = ITEM_FENCE_GATE.map(row => row.slice(0, FENCE_GATE_POST_W))
+export const FENCE_GATE_RAIL: Sprite = [[ITEM_FENCE_GATE[FENCE_GATE_RAIL_ROWS[0]][FENCE_GATE_POST_W]]]
+
 
 export const FENCE_GATE_OPEN: Sprite = [
   [psM,psM,psM],
@@ -3369,7 +3568,7 @@ export const COYOTE: Sprite = [
 ]
 
 // Downed coyote
-const cyEMPTY: (string | null)[] = Array(25).fill(_)
+
 export const COYOTE_DEAD: Sprite = [
   [_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_],
   [_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_],
@@ -3501,13 +3700,13 @@ export const ITEM_DERRINGER: Sprite = [
 // Ammo: a small box of pistol cartridges.
 const amBr = '#d9a441'   // brass casing
 const amBh = '#999999'   // highlight
-const amLd = '#868686'   // tip
+const amlH = '#868686'   // tip
 const amBx = '#8a5a32'   // cardboard box
 const amBxD = '#6b4427'  // box shadow
 const amBxL = '#a06f43'  // box highlight
 export const ITEM_AMMO: Sprite = [
   [_,amBh,amBh,_,amBh,amBh,_,amBh,amBh,_,amBh,amBh,_,_],
-  [_,amLd,amLd,_,amLd,amLd,_,amLd,amLd,_,amLd,amLd,_,_],
+  [_,amlH,amlH,_,amlH,amlH,_,amlH,amlH,_,amlH,amlH,_,_],
   [_,amBr,amBr,_,amBr,amBr,_,amBr,amBr,_,amBr,amBr,_,_],
   [_,amBr,amBr,_,amBr,amBr,_,amBr,amBr,_,amBr,amBr,_,_],
   [amBxL,amBx,amBx,amBx,amBx,amBx,amBx,amBx,amBx,amBx,amBx,amBx,amBx,_],
@@ -3516,6 +3715,23 @@ export const ITEM_AMMO: Sprite = [
   [amBxL,amBxD,amBxD,amBxD,amBxD,amBxD,amBxD,amBxD,amBxD,amBxD,amBxD,amBxD,amBxD,_],
   [_,amBxD,amBxD,amBxD,amBxD,amBxD,amBxD,amBxD,amBxD,amBxD,amBxD,amBxD,_,_],
 ]
+
+const rbH = '#8e8e8e'
+const rbM = '#646464'
+const rbD = '#3e3e3e'
+export const ITEM_BALL_AMMO: Sprite = [
+  [_,rbH,rbH,rbM,rbM,_,rbH,rbH,rbM,rbM,_],
+  [rbH,rbH,rbM,rbM,rbM,rbM,rbH,rbM,rbM,rbM,rbM],
+  [rbH,rbM,rbM,rbM,rbM,rbD,rbM,rbM,rbM,rbM,rbD],
+  [rbM,rbM,rbM,rbM,rbM,rbD,rbM,rbM,rbM,rbM,rbD],
+  [rbM,rbM,rbM,rbM,rbH,rbH,rbM,rbM,rbM,rbD,rbD],
+  [_,rbM,rbD,rbH,rbH,rbM,rbM,rbM,rbM,rbD,_],
+  [_,_,_,rbH,rbM,rbM,rbM,rbM,rbD,_,_],
+  [_,_,_,rbM,rbM,rbM,rbM,rbM,rbD,_,_],
+  [_,_,_,rbM,rbM,rbM,rbM,rbD,rbD,_,_],
+  [_,_,_,_,rbM,rbD,rbD,rbD,_,_,_],
+]
+
 
 
 const clH = '#76310f'
@@ -3655,6 +3871,21 @@ export const BULLETS_1: Sprite = [
 export const BULLETS_0: Sprite = [
   [_,_,_,_,_,_,_,_,_],
 ]
+
+const hourglassArt = (HG: string): Sprite => [
+  [_,HG,HG,HG,HG,HG,HG,HG,_],
+  [_,_,HG,HG,HG,HG,HG,_,_],
+  [_,_,_,HG,HG,HG,_,_,_],
+  [_,_,_,HG,HG,HG,_,_,_],
+  [_,_,_,_,HG,_,_,_,_],
+  [_,_,_,HG,HG,HG,_,_,_],
+  [_,_,_,HG,HG,HG,_,_,_],
+  [_,_,HG,HG,HG,HG,HG,_,_],
+  [_,HG,HG,HG,HG,HG,HG,HG,_],
+]
+export const HOURGLASS: Sprite = hourglassArt('#b8a995')
+export const HOURGLASS_WHITE: Sprite = hourglassArt('#ffffff')
+
 
 // Rough gems — 8x8 placeholder pixel art, each a distinct cut/shape and palette.
 // Refine freely; sprite keys stay the same.
@@ -3941,6 +4172,9 @@ export const ALL_SPRITES: Record<string, Sprite> = {
   church_bell_back: CHURCH_BELL_BACK,
   player: PLAYER,
   player_hurt: PLAYER_HURT,
+  player_p2: PLAYER_P2,
+  player_p3: PLAYER_P3,
+  player_p4: PLAYER_P4,
   bullet: BULLET,
   miner: MINER,
   cavalry_trooper: CAVALRY_TROOPER,
@@ -3951,6 +4185,10 @@ export const ALL_SPRITES: Record<string, Sprite> = {
   wood_wall: WOOD_WALL,
   wood_wall_v: WOOD_WALL_V,
   wood_wall_half: WOOD_WALL_HALF,
+  wood_wall_upright: WOOD_WALL_UPRIGHT,
+  wood_wall_upright_short: WOOD_WALL_UPRIGHT_SHORT,
+
+  item_wood_wall: ITEM_WOOD_WALL,
   gold_coin: GOLD_COIN,
   heart_full: HEART_FULL,
   heart_3q: HEART_3Q,
@@ -3972,7 +4210,6 @@ export const ALL_SPRITES: Record<string, Sprite> = {
   yucca: YUCCA,
   pebbles: PEBBLES,
   grass: GRASS,
-  item_flour: ITEM_FLOUR,
   item_bread: ITEM_BREAD,
   item_snake_oil: ITEM_SNAKE_OIL,
   item_widower: ITEM_WIDOWER,
@@ -4034,15 +4271,22 @@ export const ALL_SPRITES: Record<string, Sprite> = {
   item_copper_bar: ITEM_COPPER_BAR,
   item_silver_bar: ITEM_SILVER_BAR,
   item_gold_bar: ITEM_GOLD_BAR,
+  item_bell: ITEM_BELL,
   item_brand: ITEM_BRAND,
   post: POST,
   post_v: POST_V,
+  post_upright: POST_UPRIGHT,
+  post_rail: POST_RAIL,
   item_post: ITEM_POST,
   cedar_post: CEDAR_POST,
   cedar_post_v: CEDAR_POST_V,
+  cedar_post_upright: CEDAR_POST_UPRIGHT,
+  cedar_post_rail: CEDAR_POST_RAIL,
   item_cedar_post: ITEM_CEDAR_POST,
   iron_post: IRON_POST,
   iron_post_v: IRON_POST_V,
+  iron_post_upright: IRON_POST_UPRIGHT,
+  iron_post_rail: IRON_POST_RAIL,
   item_iron_post: ITEM_IRON_POST,
   item_manacles: ITEM_MANACLES,
   item_wood: ITEM_WOOD,
@@ -4052,9 +4296,12 @@ export const ALL_SPRITES: Record<string, Sprite> = {
   item_wheel: ITEM_WHEEL,
   item_crafting_cart: ITEM_CRAFTING_CART,
   item_fence_gate: ITEM_FENCE_GATE,
+  fence_gate_post: FENCE_GATE_POST,
+  fence_gate_rail: FENCE_GATE_RAIL,
   item_derringer: ITEM_DERRINGER,
   item_colt: ITEM_COLT,
   item_ammo: ITEM_AMMO,
+  item_ball_ammo: ITEM_BALL_AMMO,
   keyhole: KEYHOLE,
   item_silver_key: ITEM_SILVER_KEY,
   silver_key_inserted: SILVER_KEY_INSERTED,
@@ -4069,6 +4316,8 @@ export const ALL_SPRITES: Record<string, Sprite> = {
   bullets_2: BULLETS_2,
   bullets_1: BULLETS_1,
   bullets_0: BULLETS_0,
+  hourglass: HOURGLASS,
+  hourglass_white: HOURGLASS_WHITE,
   item_gem_agate: ITEM_GEM_AGATE,
   item_gem_turquoise: ITEM_GEM_TURQUOISE,
   item_gem_chalcedony: ITEM_GEM_CHALCEDONY,
@@ -4183,4 +4432,28 @@ export function spriteColors(key: string): number[] {
 
 import { getAllTroughSprites } from '../world/troughs'
 Object.assign(ALL_SPRITES, getAllTroughSprites())
+
+const PING_BARS: Sprite = [
+  [_,  _,  _,  _,  _,  _,  _,  _,  '5'],
+  [_,  _,  _,  _,  _,  _,  '4',_,  '5'],
+  [_,  _,  _,  _,  '3',_,  '4',_,  '5'],
+  [_,  _,  '2',_,  '3',_,  '4',_,  '5'],
+  ['1',_,  '2',_,  '3',_,  '4',_,  '5'],
+  ['1',_,  '2',_,  '3',_,  '4',_,  '5'],
+]
+export const PING_BAR_COUNT = Math.max(...PING_BARS.flat().filter((c): c is string => c !== null).map(Number))
+const PING_GOOD_BARS = 4
+const PING_OK_BARS = 3
+
+export function pingTextureKey(lit: number): string {
+  return `ping_${lit}`
+}
+
+function pingSprite(lit: number): Sprite {
+  const on = hexStr(lit >= PING_GOOD_BARS ? COLORS.pingGood : lit >= PING_OK_BARS ? COLORS.pingOk : COLORS.pingBad)
+  const off = hexStr(COLORS.pingOff)
+  return PING_BARS.map(row => row.map(c => c === null ? null : Number(c) <= lit ? on : off))
+}
+
+for (let lit = 0; lit <= PING_BAR_COUNT; lit++) ALL_SPRITES[pingTextureKey(lit)] = pingSprite(lit)
 

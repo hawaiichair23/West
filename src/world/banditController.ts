@@ -1,10 +1,12 @@
 import Phaser from 'phaser'
 import { state } from '../game/state'
+import { sharedState, type EntityId, type BanditBody } from '../game/sharedState'
 import { outlineIcon } from '../ui/iconOutline'
-import { TOOL_RANGE } from '../game/ItemActionController'
-import { damageEnemy, ENEMY_KNOCKBACK_MS, ENEMY_HOP_H, BULLET_SPEED } from '../game/combat'
-import type { ItemStack } from '../items/types'
-import type { Bandit } from './bandit'
+import { damageEnemy, knockbackHop, BULLET_SPEED, BULLET_DAMAGE, BULLET_HIT_RADIUS } from '../game/combat'
+import type { CarriedBandit } from '../game/playerState'
+import { aiTargets } from '../game/aiTargets'
+import { worldRoll } from '../game/rng'
+
 import {
   createBandit,
   updateBandits,
@@ -14,27 +16,34 @@ import {
   BANDIT_MUZZLE_DY,
   BANDIT_MANACLE_ICON_DY,
   BODY_LOOT_RANGE,
+  MANACLED_INTERACT_RANGE,
+  type Bandit,
 } from './bandit'
+import { submitIntent } from '../game/intents'
+import { banditAt, banditHitAt, placeCaptive } from './captives'
 
 const DEFAULT_BANDIT_SPRITE = 'player'
 const DEFAULT_DEAD_SPRITE = 'bandit_dead'
-const DEAD_SPRITE_SCALE = 2
-const BANDIT_HIT_MARGIN = 14
-const MANACLE_ICON_DEPTH = 100000
+const MANACLE_SPRITE = 'item_manacles'
+const BANDIT_HIT_CENTER_DY = 8
+const BANDIT_DEPTH_DY = 8
+const MANACLE_DEPTH_DY = 7
+const HURT_TINT = 0xFF3030
+const NO_TINT = 0xFFFFFF
+
+export interface BanditMenuOption {
+  label: string
+  act: () => void
+}
 
 export interface BanditControllerDeps {
   scene: Phaser.Scene
   interiorKey: string | undefined
-  getPlayer: () => { x: number; y: number; vx: number; vy: number }
   collidesAt: (px: number, py: number) => boolean
   blocksLineOfSight: (px: number, py: number) => boolean
   fireHostile: (bx: number, by: number, dirX: number, dirY: number) => void
   getPlayerBullets: () => Array<{ x: number; y: number; vx: number; vy: number }>
-  lootRng: () => number
-  dodgeRng: () => number
-  identityRng: () => number
-  getTetherAnchor: (banditGlobalIndex: number) => { x: number; y: number } | null
-  playerSafe: () => boolean
+  getTetherAnchor: (banditId: EntityId) => { x: number; y: number } | null
   banditSpriteScale: number
   manacleOutlineColor: number
   banditSpriteKey?: string
@@ -42,309 +51,248 @@ export interface BanditControllerDeps {
   manacleIconScale?: number
   manacleIconDY?: number
   deadSpriteKey?: string
-  onBanditKilled?: (bodyId: number, wasManacled: boolean) => void
+  onBanditKilled?: (body: BanditBody, wasManacled: boolean) => void
   ignoreRange?: boolean
 }
 
+export function meleeBanditAt(interiorKey: string | undefined, clickX: number, clickY: number, damage: number, fromX: number, fromY: number): boolean {
+  for (const ba of state.bandits.values()) {
+    if (ba.interiorKey !== interiorKey) continue
+    if (ba.dying || !banditHitAt(ba, clickX, clickY)) continue
+    if (damageEnemy({ enemy: ba, kind: 'bandit', body: getBanditBodyAABB(ba) }, damage, fromX, fromY, false, true)) return true
+  }
+  return false
+}
+
 export class BanditController {
-  private banditSprites: Phaser.GameObjects.Sprite[] = []
-  private banditManacleSprites: (Phaser.GameObjects.Sprite | null)[] = []
-  private banditBodySprites: Map<number, Phaser.GameObjects.Sprite> = new Map()
+  private banditSprites: Map<EntityId, Phaser.GameObjects.Sprite> = new Map()
+  private manacleSprites: Map<EntityId, Phaser.GameObjects.Sprite> = new Map()
+  private bodySprites: Map<EntityId, Phaser.GameObjects.Sprite> = new Map()
+  private deps: BanditControllerDeps
 
-  constructor(private deps: BanditControllerDeps) {}
-
-  spawnBandit(x: number, y: number): number {
-    const identity = generateBanditName(this.deps.identityRng)
-    const ba = createBandit(x, y, identity.name, identity.bounty, this.deps.interiorKey)
-    state.bandits.push(ba)
-    this.banditSprites.push(this.makeBanditSprite(x, y))
-    this.banditManacleSprites.push(null)
-    return this.banditSprites.length - 1
+  constructor(deps: BanditControllerDeps) {
+    this.deps = deps
   }
 
-  update(dt: number): void {
-    const { scoped, globalOf } = this.buildScopedView()
-    const player = this.deps.getPlayer()
+  spawnBandit(x: number, y: number): Bandit {
+    const identity = generateBanditName(worldRoll)
+    const ba = createBandit(sharedState.allocateId(), x, y, identity.name, identity.bounty, this.deps.interiorKey)
+    state.bandits.set(ba.id, ba)
+    return ba
+  }
 
+  simulate(dt: number): void {
     updateBandits(
-      scoped,
+      this.scopedBandits(),
       dt,
       state.gameTime,
       this.deps.collidesAt,
       this.deps.blocksLineOfSight,
-      { x: player.x, y: player.y, vx: player.vx, vy: player.vy },
+      aiTargets(this.deps.interiorKey),
       BULLET_SPEED,
-      (bi, dx, dy) => {
-        const ba = scoped[bi]
-        this.deps.fireHostile(ba.x, ba.y + BANDIT_MUZZLE_DY, dx, dy)
-      },
+      (ba, dx, dy) => this.deps.fireHostile(ba.x, ba.y + BANDIT_MUZZLE_DY, dx, dy),
       this.deps.getPlayerBullets(),
-      this.deps.dodgeRng,
-      (bi) => this.deps.getTetherAnchor(globalOf[bi]),
-      this.deps.playerSafe(),
+      worldRoll,
+      (ba) => this.deps.getTetherAnchor(ba.id),
       this.deps.ignoreRange ?? false,
     )
-
-    this.syncSpritesAndDeath()
+    for (const ba of this.scopedBandits()) {
+      if (ba.dying && state.gameTime >= ba.hurtUntil) this.killBandit(ba)
+    }
   }
 
-  tryManacle(clickX: number, clickY: number, stack: ItemStack, slotIdx: number): boolean {
-    if (stack.type !== 'manacles') return false
-    const player = this.deps.getPlayer()
-    const dx = clickX - player.x
-    const dy = clickY - player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
+  manacledAt(clickX: number, clickY: number): Bandit | null {
+    return banditAt(clickX, clickY, this.deps.interiorKey, b => b.manacled && !b.dying)
+  }
 
-    let scopedI = 0
-    for (let i = 0; i < state.bandits.length; i++) {
-      const ba = state.bandits[i]
-      if (ba.interiorKey !== this.deps.interiorKey) continue
-      if (ba.dying || ba.manacled) { scopedI++; continue }
-      const b = getBanditBodyAABB(ba)
-      if (clickX < b.x - BANDIT_HIT_MARGIN || clickX > b.x + b.w + BANDIT_HIT_MARGIN) { scopedI++; continue }
-      if (clickY < b.y - BANDIT_HIT_MARGIN || clickY > b.y + b.h + BANDIT_HIT_MARGIN) { scopedI++; continue }
-      ba.manacled = true
-      if (!ba.contents) ba.contents = generateBanditLoot(this.deps.lootRng)
-      stack.count -= 1
-      if (stack.count <= 0) state.inventory[slotIdx] = null
-      this.deps.scene.registry.events.emit('inventory-changed')
-      this.banditManacleSprites[scopedI] = this.makeManacleSprite(ba.x, ba.y)
+  bulletHit(bullet: { x: number; y: number; vx: number; vy: number }): boolean {
+    const hitSq = BULLET_HIT_RADIUS * BULLET_HIT_RADIUS
+    for (const ba of this.scopedBandits()) {
+      if (ba.dying) continue
+      const dx = bullet.x - ba.x
+      const dy = bullet.y - (ba.y - BANDIT_HIT_CENTER_DY)
+      if (dx * dx + dy * dy > hitSq) continue
+      this.damage(ba, BULLET_DAMAGE, bullet.x - bullet.vx, bullet.y - bullet.vy, true, false)
       return true
     }
     return false
   }
 
-  tryClickManacled(clickX: number, clickY: number): number | null {
-    let scopedI = 0
-    for (let i = 0; i < state.bandits.length; i++) {
-      const ba = state.bandits[i]
-      if (ba.interiorKey !== this.deps.interiorKey) continue
-      if (!ba.manacled || ba.dying) { scopedI++; continue }
-      const b = getBanditBodyAABB(ba)
-      if (clickX < b.x - BANDIT_HIT_MARGIN || clickX > b.x + b.w + BANDIT_HIT_MARGIN) { scopedI++; continue }
-      if (clickY < b.y - BANDIT_HIT_MARGIN || clickY > b.y + b.h + BANDIT_HIT_MARGIN) { scopedI++; continue }
-      return scopedI
+  nearestLootableBody(px: number, py: number): BanditBody | null {
+    const bodies: BanditBody[] = []
+    for (const b of state.banditBodies.values()) {
+      if (b.interiorKey === this.deps.interiorKey) bodies.push(b)
     }
-    return null
+    return nearestWithin(bodies, px, py, BODY_LOOT_RANGE)
   }
 
-  tryLootBody(clickX: number, clickY: number): boolean {
-    const player = this.deps.getPlayer()
-    const rSq = BODY_LOOT_RANGE * BODY_LOOT_RANGE
-    let bestSq = rSq
-    let bestId = -1
-    for (const b of state.banditBodies) {
-      if (b.interiorKey !== this.deps.interiorKey) continue
-      if (b.carried) continue
-      const dx = b.x - player.x
-      const dy = b.y - player.y
-      const d = dx * dx + dy * dy
-      if (d <= bestSq) { bestSq = d; bestId = b.id }
-    }
-    if (bestId === -1) return false
-    this.deps.scene.registry.events.emit('open-body', bestId)
+  nearestManacled(px: number, py: number): Bandit | null {
+    return nearestWithin(this.scopedBandits().filter(b => b.manacled && !b.dying), px, py, MANACLED_INTERACT_RANGE)
+  }
+
+  openNearestBody(px: number, py: number): boolean {
+    const body = this.nearestLootableBody(px, py)
+    if (!body) return false
+    this.deps.scene.registry.events.emit('open-body', body.id)
     return true
   }
 
-  pickUpManacled(scopedIdx: number): boolean {
-    if (state.carriedBandit) return false
-    const globalI = this.globalIndexOf(scopedIdx)
-    if (globalI === null) return false
-    const ba = state.bandits[globalI]
-    if (!ba.manacled) return false
-    state.carriedBandit = { name: ba.name, bounty: ba.bounty, contents: ba.contents ?? [] }
-    const bs = this.banditSprites[scopedIdx]
-    if (bs) bs.destroy()
-    const ms = this.banditManacleSprites[scopedIdx]
-    if (ms) ms.destroy()
-    state.bandits.splice(globalI, 1)
-    this.banditSprites.splice(scopedIdx, 1)
-    this.banditManacleSprites.splice(scopedIdx, 1)
-    return true
+  manacledMenuOptions(id: EntityId): BanditMenuOption[] {
+    return [
+      { label: 'Inspect', act: () => {
+        this.deps.scene.registry.events.emit('open-captive', id)
+      }},
+      { label: 'Pick Up', act: () => {
+        submitIntent({ kind: 'pick-up-bandit', banditId: id })
+      }},
+      { label: 'Remove Manacles', act: () => {
+        submitIntent({ kind: 'unmanacle', banditId: id })
+      }},
+    ]
   }
 
-  putDownCarried(x: number, y: number): boolean {
-    if (!state.carriedBandit) return false
-    const cb = state.carriedBandit
-    const ba = createBandit(x, y, cb.name, cb.bounty, this.deps.interiorKey)
-    ba.manacled = true
-    ba.contents = cb.contents
-    ba.active = false
-    state.bandits.push(ba)
-    this.banditSprites.push(this.makeBanditSprite(ba.x, ba.y))
-    this.banditManacleSprites.push(this.makeManacleSprite(ba.x, ba.y))
-    state.carriedBandit = null
-    return true
+  placeManacled(cb: CarriedBandit, x: number, y: number): void {
+    placeCaptive(cb, x, y, this.deps.interiorKey)
   }
 
-  unmanacle(scopedIdx: number): boolean {
-    const globalI = this.globalIndexOf(scopedIdx)
-    if (globalI === null) return false
-    const ba = state.bandits[globalI]
-    if (!ba.manacled) return false
-    ba.manacled = false
-    const ms = this.banditManacleSprites[scopedIdx]
-    if (ms) { ms.destroy(); this.banditManacleSprites[scopedIdx] = null }
-    return true
-  }
-
-  damageBandit(scopedIdx: number, dmg: number, knockX: number, knockY: number, ignoreInvuln = false, melee = false): boolean {
-    const globalI = this.globalIndexOf(scopedIdx)
-    if (globalI === null) return false
-    const ba = state.bandits[globalI]
-    const ref = { enemy: ba, kind: 'bandit' as const, body: getBanditBodyAABB(ba) }
-    return damageEnemy(ref, dmg, knockX, knockY, ignoreInvuln, melee)
-  }
-
-  scopedBandits(): readonly Bandit[] {
+  scopedBandits(): Bandit[] {
     const out: Bandit[] = []
-    for (const ba of state.bandits) {
+    for (const ba of state.bandits.values()) {
       if (ba.interiorKey === this.deps.interiorKey) out.push(ba)
     }
     return out
   }
 
-  banditAt(worldX: number, worldY: number, margin: number): number | null {
-    let scopedI = 0
-    for (let i = 0; i < state.bandits.length; i++) {
-      const ba = state.bandits[i]
-      if (ba.interiorKey !== this.deps.interiorKey) continue
-      if (ba.dying) { scopedI++; continue }
-      const b = getBanditBodyAABB(ba)
-      if (worldX >= b.x - margin && worldX <= b.x + b.w + margin &&
-          worldY >= b.y - margin && worldY <= b.y + b.h + margin) {
-        return scopedI
-      }
-      scopedI++
+  rehydrateSprites(): void {
+    this.destroy()
+    for (const ba of this.scopedBandits()) {
+      this.banditSprites.set(ba.id, this.makeBanditSprite(ba))
+      if (ba.manacled) this.manacleSprites.set(ba.id, this.makeManacleSprite(ba))
     }
-    return null
-  }
-
-  bodyAt(worldX: number, worldY: number, margin: number): number | null {
-    let scopedI = 0
-    for (const b of state.banditBodies) {
-      if (b.interiorKey !== this.deps.interiorKey) continue
-      if (b.carried) { scopedI++; continue }
-      const dx = b.x - worldX
-      const dy = b.y - worldY
-      if (dx * dx + dy * dy <= margin * margin) return scopedI
-      scopedI++
+    for (const body of state.banditBodies.values()) {
+      if (body.interiorKey === this.deps.interiorKey) this.bodySprites.set(body.id, this.makeBodySprite(body))
     }
-    return null
   }
 
   destroy(): void {
-    for (const s of this.banditSprites) s.destroy()
-    for (const m of this.banditManacleSprites) { if (m) m.destroy() }
-    for (const bs of this.banditBodySprites.values()) bs.destroy()
-    this.banditSprites.length = 0
-    this.banditManacleSprites.length = 0
-    this.banditBodySprites.clear()
+    for (const s of this.banditSprites.values()) s.destroy()
+    for (const s of this.manacleSprites.values()) s.destroy()
+    for (const s of this.bodySprites.values()) s.destroy()
+    this.banditSprites.clear()
+    this.manacleSprites.clear()
+    this.bodySprites.clear()
   }
 
-  private buildScopedView(): { scoped: Bandit[]; globalOf: number[] } {
-    const scoped: Bandit[] = []
-    const globalOf: number[] = []
-    for (let i = 0; i < state.bandits.length; i++) {
-      if (state.bandits[i].interiorKey === this.deps.interiorKey) {
-        scoped.push(state.bandits[i])
-        globalOf.push(i)
+  sync(): void {
+    for (const [id, sprite] of this.banditSprites) {
+      const ba = state.bandits.get(id)
+      if (ba && ba.interiorKey === this.deps.interiorKey) continue
+      sprite.destroy()
+      this.banditSprites.delete(id)
+      this.manacleSprites.get(id)?.destroy()
+      this.manacleSprites.delete(id)
+    }
+    for (const ba of this.scopedBandits()) {
+      let s = this.banditSprites.get(ba.id)
+      if (!s) {
+        s = this.makeBanditSprite(ba)
+        this.banditSprites.set(ba.id, s)
       }
+      const manacle = this.manacleSprites.get(ba.id)
+      if (ba.manacled && !manacle) this.manacleSprites.set(ba.id, this.makeManacleSprite(ba))
+      else if (!ba.manacled && manacle) {
+        manacle.destroy()
+        this.manacleSprites.delete(ba.id)
+      }
+      const hop = knockbackHop(ba.knockbackUntil)
+      s.setPosition(ba.x, ba.y - hop)
+        .setDepth(ba.y - BANDIT_DEPTH_DY)
+        .setFlipX(!ba.facingRight)
+        .setTint(state.gameTime < ba.hurtUntil ? HURT_TINT : NO_TINT)
+      this.manacleSprites.get(ba.id)
+        ?.setPosition(ba.x, ba.y + this.manacleDY() - hop)
+        .setDepth(ba.y - MANACLE_DEPTH_DY)
+        .setFlipX(!ba.facingRight)
     }
-    return { scoped, globalOf }
+    for (const [id, sprite] of this.bodySprites) {
+      const body = state.banditBodies.get(id)
+      if (body && body.interiorKey === this.deps.interiorKey) continue
+      sprite.destroy()
+      this.bodySprites.delete(id)
+    }
+    for (const body of state.banditBodies.values()) {
+      if (body.interiorKey !== this.deps.interiorKey || this.bodySprites.has(body.id)) continue
+      this.bodySprites.set(body.id, this.makeBodySprite(body))
+    }
   }
 
-  private globalIndexOf(scopedIdx: number): number | null {
-    let count = 0
-    for (let i = 0; i < state.bandits.length; i++) {
-      if (state.bandits[i].interiorKey !== this.deps.interiorKey) continue
-      if (count === scopedIdx) return i
-      count++
+  private killBandit(ba: Bandit): void {
+    const wasManacled = ba.manacled
+    this.removeBandit(ba.id)
+    const body: BanditBody = {
+      id: sharedState.allocateId(),
+      x: ba.x,
+      y: ba.y,
+      contents: ba.contents ?? generateBanditLoot(worldRoll),
+      name: ba.name,
+      bounty: ba.bounty,
+      interiorKey: this.deps.interiorKey,
     }
-    return null
+    state.banditBodies.set(body.id, body)
+    this.deps.onBanditKilled?.(body, wasManacled)
   }
 
-  private makeBanditSprite(x: number, y: number): Phaser.GameObjects.Sprite {
-    const key = this.deps.banditSpriteKey ?? DEFAULT_BANDIT_SPRITE
-    const spr = this.deps.scene.add.sprite(x, y, key).setScale(this.deps.banditSpriteScale).setDepth(y - 8)
+  private removeBandit(id: EntityId): void {
+    this.banditSprites.get(id)?.destroy()
+    this.banditSprites.delete(id)
+    this.manacleSprites.get(id)?.destroy()
+    this.manacleSprites.delete(id)
+    state.bandits.delete(id)
+  }
+
+  private damage(ba: Bandit, dmg: number, fromX: number, fromY: number, ignoreInvuln: boolean, melee: boolean): boolean {
+    return damageEnemy({ enemy: ba, kind: 'bandit', body: getBanditBodyAABB(ba) }, dmg, fromX, fromY, ignoreInvuln, melee)
+  }
+
+  private manacleDY(): number {
+    return this.deps.manacleIconDY ?? BANDIT_MANACLE_ICON_DY
+  }
+
+  private makeBanditSprite(ba: Bandit): Phaser.GameObjects.Sprite {
+    const spr = this.deps.scene.add.sprite(ba.x, ba.y, this.deps.banditSpriteKey ?? DEFAULT_BANDIT_SPRITE)
+      .setScale(this.deps.banditSpriteScale)
+      .setDepth(ba.y - BANDIT_DEPTH_DY)
     if (this.deps.banditOutlineColor != null) outlineIcon(spr, this.deps.banditOutlineColor)
     return spr
   }
 
-  private makeManacleSprite(x: number, y: number): Phaser.GameObjects.Sprite {
-    const scale = this.deps.manacleIconScale ?? 1
-    const dy = this.deps.manacleIconDY ?? BANDIT_MANACLE_ICON_DY
-    const spr = this.deps.scene.add.sprite(x, y + dy, 'item_manacles').setScale(scale).setDepth(MANACLE_ICON_DEPTH)
+  private makeManacleSprite(ba: Bandit): Phaser.GameObjects.Sprite {
+    const spr = this.deps.scene.add.sprite(ba.x, ba.y + this.manacleDY(), MANACLE_SPRITE)
+      .setScale(this.deps.manacleIconScale ?? 1)
+      .setDepth(ba.y - MANACLE_DEPTH_DY)
     return outlineIcon(spr, this.deps.manacleOutlineColor)
   }
 
-  rehydrateSprites(): void {
-    for (const s of this.banditSprites) s.destroy()
-    for (const m of this.banditManacleSprites) { if (m) m.destroy() }
-    for (const bs of this.banditBodySprites.values()) bs.destroy()
-    this.banditSprites.length = 0
-    this.banditManacleSprites.length = 0
-    this.banditBodySprites.clear()
+  private makeBodySprite(body: BanditBody): Phaser.GameObjects.Sprite {
+    const spr = this.deps.scene.add.sprite(body.x, body.y, this.deps.deadSpriteKey ?? DEFAULT_DEAD_SPRITE)
+      .setScale(this.deps.banditSpriteScale)
+      .setDepth(body.y - BANDIT_DEPTH_DY)
+    if (this.deps.banditOutlineColor != null) outlineIcon(spr, this.deps.banditOutlineColor)
+    return spr
+  }
+}
 
-    for (const ba of state.bandits) {
-      if (ba.interiorKey !== this.deps.interiorKey) continue
-      this.banditSprites.push(this.makeBanditSprite(ba.x, ba.y))
-      this.banditManacleSprites.push(ba.manacled ? this.makeManacleSprite(ba.x, ba.y) : null)
-    }
-
-    const deadKey = this.deps.deadSpriteKey ?? DEFAULT_DEAD_SPRITE
-    for (const b of state.banditBodies) {
-      if (b.interiorKey !== this.deps.interiorKey) continue
-      const spr = this.deps.scene.add.sprite(b.x, b.y, deadKey).setScale(this.deps.banditSpriteScale).setDepth(b.y - 8)
-      if (this.deps.banditOutlineColor != null) outlineIcon(spr, this.deps.banditOutlineColor)
-      this.banditBodySprites.set(b.id, spr)
+function nearestWithin<T extends { x: number; y: number }>(items: readonly T[], px: number, py: number, range: number): T | null {
+  let best: T | null = null
+  let bestSq = range * range
+  for (const item of items) {
+    const dx = item.x - px
+    const dy = item.y - py
+    const d = dx * dx + dy * dy
+    if (d <= bestSq) {
+      bestSq = d
+      best = item
     }
   }
-
-  private syncSpritesAndDeath(): void {
-    let scopedI = 0
-    for (let i = 0; i < state.bandits.length; i++) {
-      const ba = state.bandits[i]
-      if (ba.interiorKey !== this.deps.interiorKey) continue
-      const s = this.banditSprites[scopedI]
-      if (!s) { scopedI++; continue }
-      s.x = ba.x
-      let hop = 0
-      if (state.gameTime < ba.knockbackUntil) {
-        const t = 1 - (ba.knockbackUntil - state.gameTime) / ENEMY_KNOCKBACK_MS
-        hop = Math.sin(t * Math.PI) * ENEMY_HOP_H
-      }
-      s.y = ba.y - hop
-      s.setDepth(ba.y - 8)
-      s.setFlipX(!ba.facingRight)
-      s.setTint(state.gameTime < ba.hurtUntil ? 0xFF3030 : 0xFFFFFF)
-      const m = this.banditManacleSprites[scopedI]
-      if (m) {
-        m.x = ba.x
-        m.y = ba.y + (this.deps.manacleIconDY ?? BANDIT_MANACLE_ICON_DY) - hop
-        m.setDepth(ba.y - 7)
-        m.setFlipX(!ba.facingRight)
-      }
-      if (ba.dying && state.gameTime >= ba.hurtUntil) {
-        const wasManacled = m != null
-        s.destroy()
-        if (m) m.destroy()
-        this.banditManacleSprites.splice(scopedI, 1)
-        this.banditSprites.splice(scopedI, 1)
-        state.bandits.splice(i, 1)
-        const id = state.nextBanditBodyId++
-        const contents = ba.contents ?? generateBanditLoot(this.deps.lootRng)
-        state.banditBodies.push({ id, x: ba.x, y: ba.y, carried: false, contents, name: ba.name, bounty: ba.bounty, interiorKey: this.deps.interiorKey })
-        const deadKey = this.deps.deadSpriteKey ?? DEFAULT_DEAD_SPRITE
-        const deadSpr = this.deps.scene.add.sprite(ba.x, ba.y, deadKey).setScale(this.deps.banditSpriteScale).setDepth(ba.y - 8)
-        if (this.deps.banditOutlineColor != null) outlineIcon(deadSpr, this.deps.banditOutlineColor)
-        this.banditBodySprites.set(id, deadSpr)
-        this.deps.onBanditKilled?.(id, wasManacled)
-        i--
-        continue
-      }
-      scopedI++
-    }
-  }
-
+  return best
 }

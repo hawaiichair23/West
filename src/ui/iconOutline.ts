@@ -22,7 +22,7 @@ export function spriteGetsOutline(spriteKey: string): boolean {
 
 export function outlineIcon(icon: Phaser.GameObjects.Sprite, color: number = OUTLINE_COLOR): Phaser.GameObjects.Sprite {
   icon.enableFilters()
-  icon.filters.internal
+  icon.filters!.internal
     .addRexOutline({
       thickness: OUTLINE_THICKNESS,
       outlineColor: color,

@@ -1,138 +1,169 @@
 import Phaser from 'phaser'
 import { loadSprites, spriteToTexture } from '../sprites/loader'
 import { spriteColors, recolorHouseRoof, recolorLonghouseRoof, longhouseWallLayer, HOUSE_ROOF_DOUBLE } from '../sprites/data'
-import { TROUGH_PALETTES, TROUGH_PER_TILE_CAP, TROUGH_FILL_LEVELS, pickTroughVariantKey, troughSpriteKey, getTroughGroup, computeTroughFillLevel, type TroughKind } from '../world/troughs'
-import { DECOR, isDecorType, type DecorType } from '../world/decor'
+import { TROUGH_PALETTES, TROUGH_FILL_LEVELS, pickTroughVariantKey, troughSpriteKey, type TroughKind } from '../world/troughs'
+import { cycleTroughFill, drainTroughGroup, findTroughIndex, hasTroughAt, nearestFilledTrough, troughObstacleBox, troughSeams, TROUGH_SOUTH_TRIM } from '../world/troughRules'
+import { DECOR_HIT_RADIUS, findDecorIndex, OVERWORLD_DECOR_SCALE_MULT } from '../world/decor'
+import { PlacedDecorController } from '../world/placedDecor'
 import { PLACES } from '../world/places'
 import { COLORS, FONT } from '../colors'
-import { UI_BAR_HEIGHT, UI } from './UI'
-import { tickSmeltingPlot, pushToSmeltingPlot, peekSmeltingOutput, takeSmeltingOutput } from '../game/smelting'
-import { state, BUILDINGS, getEffectiveTickMs, getStorageCap, getPlotSlotCap, createContainerContents, Terrain, TERRAIN_TILE, WOOD_TILE, WORLD_ORIGIN, PLAYER_BASE_SPEED, WORLD_WELL_CAP, rollDepotOrder, type BuiltType } from '../game/state'
+import { UI } from './UI'
+import { advanceClock, stepWorld } from '../game/worldSim'
+import { stepBots } from '../game/botController'
+import { state, localState, BUILDINGS, createContainerContents, Terrain, TERRAIN_TILE, WOOD_TILE, WORLD_ORIGIN, PLAYER_DEPTH_DY, rollDepotOrder, type BuiltType, type PlotState } from '../game/state'
+import { sharedState, worldSpawn, PLAYER_HALF, type EntityId, type PendingDig, type Pipe, type PlacedPost, type PostSpecies } from '../game/sharedState'
+import { getLocalPlayer, getPlayer, getPlayers, LOCAL_PEER_ID, playerTexture, type PeerId } from '../game/playerState'
+import { aiTargets, mountedHonseIds, type AiTarget } from '../game/aiTargets'
+import { isSimulating, tickSession } from '../game/net/session'
+import { prepareRoom, syncRooms } from '../game/rooms'
+import { dismountPlayer } from '../game/intents'
+import { putDownBandit } from '../world/captives'
+import { WALKABLE_TYPES } from './RoomScene'
+import { interiorKey } from '../game/interiors'
 import { runDialogue } from '../game/dialogue/runner'
-import { DIALOGUE_GRAPHS } from '../game/dialogue'
-import type { WorldCommand } from '../game/dialogue/worldCommands'
-import { previewCraft, consumeCraft } from '../items/recipes'
-import { ITEMS, CONTAINER_PHYSICS, DEFAULT_CONTAINER_PHYSICS, cloneStack, rollRarity, BAR_TYPES, LOCKBOX_PURE_QUILL_CHANCE, LOCKBOX_RARE_CHANCE, type ItemStack, type ItemDef, type ItemType } from '../items/types'
-import { generateWorld, generateRegionDecor, generateRegionBuried, buildTrail, scatterTrailTrees, scatterTrailRockClusters, pickHerdSite, makeRng, rollLockboxTools, rollLockboxSideSlots, type GenRect, type DecorItem } from '../world/gen'
-import { addWildTree, allTrees, clearWildTrees, findSaplingNear, markTreeFelled, plantSapling, promoteSaplingToMature, removePlantedTree, saplings, type TreeEntry } from '../world/trees'
+import { NpcController, NPC_TALK_RANGE } from '../world/npcController'
+import { buildNpcDefs } from '../world/npcDefs'
+import { ITEMS, type ItemDef, type ItemType } from '../items/types'
+import { isLockbox } from '../items/lootTables'
+import { SEED_SALT, seedFor, positionSeed, worldRoll } from '../game/rng'
+import { generateWorld, generateRegionDecor, generateRegionBuried, buildTrail, scatterTrailTrees, scatterTrailRockClusters, pickHerdSite, makeRng, valueNoise, layeredNoise, type GenRect, type DecorItem } from '../world/gen'
+import { addPost, boardAngle, canPlaceDiagonal, findDestroyablePost, IRON_POST_DRAW_DY, POST_UPRIGHT_DX, isPostSpecies, postGridFor, postDiagonalSpacing, postKey, postObstacleBox, postOrientation, POST_GRID, WOOD_WALL_TALL_INTERVAL, type PostOrientation } from '../world/fences'
+import { postLinePoints } from '../world/postLayout'
+import { MALLET_MODES, MALLET_CYCLE_KEY, MALLET_WIDTH_KEY, RIVER_WIDTH_DEFAULT, nextRiverWidth, malletModeName } from '../world/mallet'
+import { setWorldQuery } from '../game/worldQuery'
+import { hasFloorAt } from '../world/flooring'
+import { builtPlotNear, findPipeAt, plotsAdjacent } from '../world/pipes'
+import { addBuried, clearBuried, findDirtSpot, DEFAULT_DIG_SPRITE } from '../world/digging'
+import { KeyedViews } from '../world/keyedViews'
+import { addRockFormation, clearRocks, findMineTarget, isTileStanding, rockFormation, rockTile, ROCK_TILE, type RockFormation, type RockTile } from '../world/rocks'
+import { addWildTree, allTrees, clearWildTrees, findChoppableTree, treeFallDir, TREE_LOG_DX, TREE_REST_MS, TREE_SLIDE_MS, TREE_TIP_MS, type TreeEntry } from '../world/trees'
 import { ChunkTerrain } from '../world/chunkTerrain'
-import { WORLD_STRUCTURES, TOWNS, type WorldStructureType } from '../world/structures'
+import { WORLD_STRUCTURES, type WorldStructureType } from '../world/structures'
 import { scatterSites, SITE_TEMPLATES, trailYAtX, type PlacedSite } from '../world/sites'
-import { createPlot, attachPlotView, type PlotView } from '../world/plotFactory'
+import { attachPlotView, type PlotView } from '../world/plotFactory'
+import { deedPlaceable, findDestroyablePlot, pushPlotState } from '../world/plots'
 import { createOutlinedLabel } from '../ui/outlinedLabel'
 import { outlineIcon } from '../ui/iconOutline'
-import { stampDeedGrid, drawDeedGhost, clearDeedGhost, deedGridPlaceable } from '../world/PlotPlacer'
-import { PLOT_COLS, PLOT_ROWS, PLOT_SIZE, PLOT_SPACING } from '../world/plotConstants'
-import { RopeController, CAT_HONSE, CAT_WATER, CAT_CRATE, CAT_WORLD, ROPE_LEASH_LENGTH, ROPE_LEASH_SOFT_START } from '../world/ropeController'
-import { updateHonses, getHonseBodyAABB, createHonse, spookHonse, spookHonsesFromShot, HONSE_TUNING, HONSE_TRAITS, type HonseSpecies } from '../world/honse'
-import { updateCoyotes, createCoyote, getCoyoteBodyAABB, getCoyoteMouthAnchor, COYOTE_BITE_RADIUS, COYOTE_BITE_COOLDOWN_MS, COYOTE_BITE_DAMAGE } from '../world/coyote'
-import { BANDIT_SPREAD, BANDIT_MANACLE_ICON_DY, BODY_LOOT_RANGE, getBanditBodyAABB } from '../world/bandit'
+import { drawDeedGhost, clearDeedGhost } from '../world/PlotPlacer'
+import { PLOT_SIZE } from '../world/plotConstants'
+import { RopeController, CAT_HONSE, CAT_WATER } from '../world/ropeController'
+import { ROPE_LEASH_LENGTH, ROPE_LEASH_SOFT_START, creatureTetherAnchor, dampenLeash, honseLeaderMap, honseTetherAnchors, isNearTiedRope, isRopeAttached, leashAnchor } from '../world/ropes'
+import { updateHonses, getHonseBodyAABB, createHonse, spookHonse, findHonseAt, HONSE_TUNING, HONSE_TRAITS, type HonseSpecies, type Honse, MOUNT_RANGE } from '../world/honse'
+import { submitIntent } from '../game/intents'
+import { HonseBellView } from '../world/honseBellView'
+import { CoyoteController } from '../world/coyoteController'
+import { BANDIT_MANACLE_ICON_DY, BANDIT_BULLET_DAMAGE, BODY_LOOT_RANGE, MANACLED_INTERACT_RANGE } from '../world/bandit'
 import { BanditController } from '../world/banditController'
-import { GunController, spawnCrumbs, spawnCrumbWave, spawnParticles, BULLET_SPEED, damageEnemy, ENEMY_KNOCKBACK_MS, ENEMY_HOP_H, type Bullet } from '../game/combat'
-import { listEnemies } from '../world/enemy'
-import type { EnemyRef } from '../world/enemy'
-import { updateTumbleweeds, clearTumbleweeds } from '../world/tumbleweed'
-import { pointToSegmentDist, pointToPolylineDist, curveBetween } from '../world/geometry'
+import { CarriedBanditView } from '../world/carriedBanditView'
+import { CrateController, CRATE_HIT_RADIUS, findCrateAt, OVERWORLD_CONTAINER_SCALE_MULT, placeDeathChest } from '../world/crateController'
+import { GateController } from '../world/gateController'
+import { findGateAt, gateLayout, gateRow, GATE_GRID, GATE_DRAW_SCALE, GATE_POST_TEX, GATE_RAIL_TEX } from '../world/gates'
+import { DroppedItemController, IDENTITY_SPACE } from '../world/droppedItems'
+import { GRASS_BAND_W, inSafeZone } from '../world/safeZones'
+import { spawnCrumbs, spawnParticles, PLAYER_IFRAME_MS, BULLET_DAMAGE, CHOP_COOLDOWN_MS, ENEMY_KNOCKBACK_MS, placeGrave, GRAVE_SCALE, OVERWORLD_BULLET_W, OVERWORLD_BULLET_H, bulletsIn, createBulletSprite, fireHostile, gunReticle, playerHitBy, stepBullets, advanceBullets, type Bullet } from '../game/combat'
+import { updateTumbleweeds } from '../world/tumbleweed'
+import { saveWorld } from '../game/save'
+import { DEFAULT_PLAYER_NAME, getPlayerName } from '../game/identity'
+import { ditherSwap, isTransitioning } from '../game/sceneFlow'
+import { pointToPolylineDist, curveBetween } from '../world/geometry'
+import { RemotePlayerViews, type RemoteShadowStyle } from '../world/remotePlayerViews'
 
-
-const PLAYER_SPEED = PLAYER_BASE_SPEED   // single source of truth lives in state.ts
 const MOUNTED_SPEED_MIN = 140  
 const MOUNTED_SPEED_MAX = 250   
 const MOUNTED_RAMP_MS = 2200   
 const HORSE_GEAR_SPEEDS = [130, 200, 320]                        
-// Permanent westward expansion applied once at world start — the frontier leg
-// toward Fort Worth. Snapped to whole tiles by growWorld. Tune here.
 const PERMANENT_WEST_PX = 56000
-// Vertical expansion applied once at world start, north and south of the
-// original band. Same scatter fill as the rest. Snapped to tiles by growWorld.
 const PERMANENT_VERTICAL_PX = 10000
-// Fort Worth footprint. FORT_RECT is the dirt-filled interior; FORT_MARGIN is
-// the buffer added around it (for walls + breathing room) that trees and rocks
-// must stay clear of.
 const FORT_RECT = { minX: -52196, minY: 1444, maxX: -51284, maxY: 2060 }
 const FORT_MARGIN = 100
-const FORT_WATER_X = -50852
-const FORT_WATER_YS = [2636, 2660, 2684, 2708]
+
 const FORT_NO_BUILD = {
   minX: FORT_RECT.minX - FORT_MARGIN, minY: FORT_RECT.minY - FORT_MARGIN,
   maxX: FORT_RECT.maxX + FORT_MARGIN, maxY: FORT_RECT.maxY + FORT_MARGIN,
 }
-// The open ground east of the Fort Worth pen kept clear of scattered objects
-// (trees, rocks, bushes) so the pen approach stays readable.
 const FORT_EAST_NO_SCATTER = { minX: -51250, maxX: -49780, minY: 1320, maxY: 2100 }
-// Western grass band: the strip of grassland along the far-west (Fort Worth)
-// edge of the world. Width and east-edge fade length are shared by the grass
-// painter and the tree placer so they always cover the same region.
-const GRASS_BAND_W = 8000
+const FORT_WEST_DIRT = { minX: -53900, maxX: -52340, minY: 2720, maxY: 4178 }
 const GRASS_BAND_FADE = 600
-const LT_RIDE_SPEED = 1.2
-const LT_PATROL_SPEED = 0.8
-const LT_MOUNT_OFFSET_Y = 5
-const LT_SHADOW_OFFSET_Y = 12
-// Trail waypoints: the westward route from the settled area to Fort Worth.
-// Each entry is a bend in the trail — the path snakes between them with the
-// same pebble wobble as the existing wilderness path. Authored positions.
+
+interface NoiseScatterShape {
+  cell: number
+  floor: number
+  maxProb: number
+  overlap: number
+  step: number
+}
+
+interface NoiseScatter extends NoiseScatterShape {
+  seed: number
+  road: { x: number; y: number }[]
+  accept?: (x: number, y: number) => boolean
+}
+
+const GRASS_TREE_SCATTER: NoiseScatterShape = { cell: 280, floor: 0.38, maxProb: 0.02, overlap: 30, step: 18 }
+const GRASS_BUSH_SCATTER: NoiseScatterShape = { cell: 280, floor: 0.42, maxProb: 0.012, overlap: 20, step: 18 }
+const GRASS_BUSH_ROCK_CLEARANCE = 80
+const SCATTER_BLOCKER_RADIUS = 40
+const SCATTER_ROAD_CLEARANCE = 25
+
+function inRect(x: number, y: number, r: { minX: number; maxX: number; minY: number; maxY: number }): boolean {
+  return x >= r.minX && x <= r.maxX && y >= r.minY && y <= r.maxY
+}
+
 const TRAIL_WAYPOINTS: { x: number; y: number }[] = [
   { x: 200, y: 2300 },
 
-  // bend 1: north ~60px (generated)
   ...curveBetween({ x: -5400, y: 2300 }, { x: -7300, y: 2300 }, 60, 14),
 
-  // bend 2: south ~70px (generated)
   ...curveBetween({ x: -13200, y: 2300 }, { x: -15300, y: 2300 }, -70, 14),
 
-  // bend 3: north ~50px (generated)
   ...curveBetween({ x: -20200, y: 2300 }, { x: -22300, y: 2300 }, 50, 14),
 
-  // bend 4: north ~110px (generated) — future river crossing
   ...curveBetween({ x: -27000, y: 2300 }, { x: -29200, y: 2300 }, 110, 16),
 
-  // bend 5: south ~60px (generated)
   ...curveBetween({ x: -34200, y: 2300 }, { x: -36300, y: 2300 }, -60, 14),
 
-  // bend 6: north ~50px (generated)
   ...curveBetween({ x: -41200, y: 2300 }, { x: -43300, y: 2300 }, 50, 14),
 
   { x: -49500, y: 2300 },
   { x: -51938, y: 2300 },
 ]
 
-// Preston Road: a north-south route branching off the westward trail at ~25%
-// from the west (Fort Worth) end, near x=-37075. Runs nearly the full vertical
-// span of the world, crossing the trail at y=2300. Same gentle wander as the
-// trail, authored with curveBetween — bulge here pushes EAST/WEST since the
-// segments run vertically.
 const PRESTON_JUNCTION_X = -37075
 const PRESTON_WAYPOINTS: { x: number; y: number }[] = [
-  { x: PRESTON_JUNCTION_X, y: -9000 },   // near the north edge
+  { x: PRESTON_JUNCTION_X, y: -9000 },
   ...curveBetween({ x: PRESTON_JUNCTION_X, y: -9000 }, { x: PRESTON_JUNCTION_X, y: -3000 }, 80, 14),
   ...curveBetween({ x: PRESTON_JUNCTION_X, y: -3000 }, { x: PRESTON_JUNCTION_X, y: 2300 }, -60, 14),
-  { x: PRESTON_JUNCTION_X, y: 2300 },    // crosses the trail
+  { x: PRESTON_JUNCTION_X, y: 2300 },
   ...curveBetween({ x: PRESTON_JUNCTION_X, y: 2300 }, { x: PRESTON_JUNCTION_X, y: 7500 }, 70, 14),
   ...curveBetween({ x: PRESTON_JUNCTION_X, y: 7500 }, { x: PRESTON_JUNCTION_X, y: 13500 }, -80, 14),
 ]
-// Decor culling: sprites only exist within this margin around the camera view.
-// The margin provides hysteresis so decor at the screen edge doesn't thrash.
 const DECOR_CULL_MARGIN = 400
-// Ground scatter (tufts, pebbles, skulls) sits flat just above the baked terrain
-// (chunk RTs render at 0.5) and below every y-sorted world object (their depth is
-// the world y, which is >= 0 and far larger). It does not y-sort — painted ground dressing.
 const DECOR_DEPTH = 0.6
-const DECOR_CULL_INTERVAL_MS = 200   // cull runs 5x/second, not every frame   
-// Tree culling: trees (sprite + trunk obstacle + rope-blocker body) only exist
-// within this margin of the view. Create at TREE_CULL_MARGIN, destroy only past
-// the larger TREE_CULL_DESTROY_MARGIN — the gap is hysteresis so a tree sitting
-// at the boundary doesn't thrash create/destroy as the camera jitters. The
-// create margin dwarfs the worst-case camera travel per cull tick (mounted top
-// speed ~250px/s × 0.2s ≈ 50px, plus a tree's ~48px height), so a tree is
-// always instantiated well before it can scroll into actual view — no pop-in.
+const DECOR_CULL_INTERVAL_MS = 200
 const TREE_CULL_MARGIN = 400
 const TREE_CULL_DESTROY_MARGIN = 600   
-const MOUNT_RANGE = 80
-import { TOOL_RANGE, CRATE_RANGE, ACTION_CURSOR, resolveAction, type ItemAction, type WorldContext } from '../game/ItemActionController'
+const OVERWORLD_CRATE_DEPTH_OFFSET = -8
+const OVERWORLD_GATE_DEPTH_OFFSET = -8
+const OVERWORLD_DROP_SCALE_MULT = 1
+
+const OVERWORLD_MANACLE_ICON_SCALE = 1
+
+import { TOOL_RANGE, CRATE_RANGE, ACTION_CURSOR, dispatchClick, resolveAction, type ClickHandlers, type ItemAction, type WorldContext } from '../game/ItemActionController'
 export { ACTION_CURSOR }
 export type OverworldAction = ItemAction
-const MANACLED_INTERACT_RANGE = 80
+
+const SUSTAINABLE_KINDS = new Set<ItemAction['kind']>([
+  'mine-rock',
+  'chop-tree',
+  'destroy-post',
+  'destroy-crate',
+  'destroy-decor',
+  'destroy-gate',
+  'destroy-plot',
+  'destroy-pipe',
+  'destroy-wood',
+  'destroy-trough',
+])
 
 interface InteractOption {
   label: string
@@ -147,31 +178,12 @@ interface Interactable {
   options: InteractOption[]
 }
 
-const ORE_ROLL_TABLE: { type: ItemType; weight: number }[] = [
-  { type: 'stone',  weight: 64 },
-  { type: 'coal',   weight: 10 },
-  { type: 'iron',   weight: 8 },
-  { type: 'copper', weight: 4 },
-  { type: 'silver', weight: 3 },
-  { type: 'gold',   weight: 2 },
-]
-
-// Roll the ore table once. Returns the dropped item type.
-function rollOre(): ItemType {
-  const total = ORE_ROLL_TABLE.reduce((s, e) => s + e.weight, 0)
-  let r = Math.random() * total
-  for (const e of ORE_ROLL_TABLE) {
-    r -= e.weight
-    if (r <= 0) return e.type
-  }
-  return ORE_ROLL_TABLE[0].type
-}
-
-// Player sprite offset above honse center while mounted (saddle position).
 const MOUNT_SADDLE_Y = -10
 
 const SPRITE_SCALE = 3            
-const PLAYER_SCALE = 2   
+const PLAYER_SCALE = 2
+const PLAYER_SHADOW: RemoteShadowStyle = { texture: 'tree_shadow', scale: 1.5, dx: 4, dy: 8, depthDY: -9, alpha: 0.25 }
+   
 
 type ObstacleKind = 'tree' | 'rock' | 'post' | 'building' | 'solid_building' | 'solid' | 'crate' | 'gate' | 'trough'
 
@@ -181,35 +193,19 @@ function obstacleBlocker(o: { x: number; y: number; w: number; h: number }, pad:
   return { x: o.x + o.w / 2, y: o.y + o.h / 2, radius: Math.hypot(o.w, o.h) / 2 + pad }
 }
 
-// True if two axis-aligned rectangles overlap. First rect is center+half-extent
-// (px, py, half), second is origin+size (x, y, w, h).
 function aabbOverlap(px: number, py: number, half: number, x: number, y: number, w: number, h: number): boolean {
   return px + half > x && px - half < x + w && py + half > y && py - half < y + h
 }
 
-// True if two origin+size AABBs overlap.
 function boxOverlap(ax: number, ay: number, aw: number, ah: number, bx: number, by: number, bw: number, bh: number): boolean {
   return ax + aw > bx && ax < bx + bw && ay + ah > by && ay < by + bh
 }
 
+const DEPOT_PAYOUT_COLORS = [0xFFD700, 0xDAA520, 0xB8860B]
+
 export class Overworld extends Phaser.Scene {
   private player!: Phaser.GameObjects.Sprite
-  private troopers: Phaser.GameObjects.Sprite[] = []
-  private trooperShadows: Phaser.GameObjects.Sprite[] = []
-  private lieutenants: {
-    sprite: Phaser.GameObjects.Sprite
-    mount: Phaser.GameObjects.Sprite
-    shadow: Phaser.GameObjects.Sprite
-    homeX: number
-    homeY: number
-    safeZoneIndex: number
-    oneTime: boolean
-    intercepted: boolean
-    patrol: { x: number; y: number }[]
-    patrolIndex: number
-    mode: 'patrol' | 'intercept' | 'talk' | 'return'
-    stateKey: string
-  }[] = []
+  private npcs!: NpcController
   private playerShadow!: Phaser.GameObjects.Sprite
   private ePrompt!: Phaser.GameObjects.Container
   private inPopup = false
@@ -219,176 +215,107 @@ export class Overworld extends Phaser.Scene {
   private rKey!: Phaser.Input.Keyboard.Key
   private devToggleTroughFillKey!: Phaser.Input.Keyboard.Key
   private malletFrom: { x: number; y: number } | null = null
-  // Which terrain the mallet currently paints. Cycles via Q while the mallet
-  // is the selected hotbar item. Persists across reselects so the player's
-  // last-used mode is preserved.
-  private malletMode: Terrain = Terrain.PathDirt
+  malletMode: Terrain = Terrain.PathDirt
+  malletRiverWidth = RIVER_WIDTH_DEFAULT
   private static MALLET_PATH_WIDTH = 2
   private mountedRampTime = 0
   private mountedLastDx = 0
   private mountedLastDy = 0
   private horseGear = 0
-  private plotViews: PlotView[] = []
-  // Non-enterable roofed houses; recorded so world gen keeps trees/rocks clear.
+  private plotViews: Map<EntityId, PlotView> = new Map()
   private roofedHousePositions: { x: number; y: number }[] = []
-  // Solid obstacles the player can't walk through. 
   private obstacles: { x: number; y: number; w: number; h: number; kind: ObstacleKind; originX?: number; originY?: number }[] = []
   private worldBg!: Phaser.GameObjects.Rectangle
   private chunkTerrain!: ChunkTerrain
-  // Decor culling: decor lives as plain data; only items near the camera get
-  // live sprites. Sprites are created/destroyed as the view moves.
   private decorData: DecorItem[] = []
-  // Buried treasure data, seeded fresh each create() from generateWorld's output.
-  // These are pure cache of the world's deterministic layout — not state —
-  // so they live on the scene and never get persisted. Save file stays small.
-  private buriedItems: { x: number; y: number; reward: number }[] = []
-  private buriedGems: { x: number; y: number; type: string }[] = []
-  private buriedLockboxes: { x: number; y: number; lockboxType: 'silver_lockbox' | 'gold_lockbox'; tools: (string | null)[]; side: ({ type: string; count: number } | null)[] }[] = []
-  private buriedKeys: { x: number; y: number; keyType: 'silver_key' | 'gold_key' }[] = []
   private activeDecor: Map<number, Phaser.GameObjects.Sprite> = new Map()
   private lastDecorCullAt = 0
-  private revealedSprites: Map<string, Phaser.GameObjects.Sprite> = new Map()
-  // dirt patches left by digging, keyed by `x,y` so we can destroy on undo.
-  private dugSprites: Map<string, Phaser.GameObjects.Sprite> = new Map()
-  // Player-dropped items in the world. Index in state.droppedItems → sprite.
-  private droppedSprites: (Phaser.GameObjects.Sprite | null)[] = []
-  // Planted trees/saplings in the world, keyed by `x,y` so we can destroy on dig-up.
+  private revealedViews!: KeyedViews<{ x: number; y: number }, Phaser.GameObjects.Sprite>
+  private dugViews!: KeyedViews<{ x: number; y: number }, Phaser.GameObjects.Sprite>
+  private digViews!: KeyedViews<PendingDig, { sprite: Phaser.GameObjects.Sprite; timer: Phaser.Time.TimerEvent }>
+  private plantedKeys: Set<string> = new Set()
+  private drops!: DroppedItemController
+  private placedDecor!: PlacedDecorController
+
   private plantedTreeSprites: Map<string, Phaser.GameObjects.Sprite> = new Map()
-  // Mature tree sprites, keyed by `x,y`, so chopping can find and fell them.
-  private matureTreeSprites: Map<string, Phaser.GameObjects.Sprite> = new Map()
+  private liveTrees: Map<string, { entry: TreeEntry; sprite: Phaser.GameObjects.Sprite; hitsSeen: number }> = new Map()
   private bushSprites: Map<string, Phaser.GameObjects.Sprite> = new Map()
   private worldBushes: Map<string, { x: number; y: number }> = new Map()
-  // Tree shadow sprites, keyed by `x,y`, so felling can destroy the shadow too.
   private treeShadowSprites: Map<string, Phaser.GameObjects.Sprite> = new Map()
-  // Axe hit counts per mature tree, keyed by `x,y`. Resets when the tree fells.
-  // NOT cleared by tree culling — chop progress survives a tree going off-screen
-  // and coming back, since it lives here and not on the (transient) sprite.
-  private treeHits: Map<string, number> = new Map()
   private activeTreeBodies: Map<string, { obs: { x: number; y: number; w: number; h: number; kind: ObstacleKind }; body: MatterJS.BodyType }> = new Map()
-  // Rock tile sprites, keyed by `x,y` of each individual tile.
   private rockSprites: Map<string, Phaser.GameObjects.Sprite> = new Map()
-  // Rock formation containers, keyed by formation origin `x,y`. All tiles in
-  // a formation live inside the container so shaking it moves them as one mass.
   private rockContainers: Map<string, Phaser.GameObjects.Container> = new Map()
-  // Maps each tile key to its formation's container key.
-  private rockTileToFormation: Map<string, string> = new Map()
-  // Mining dependency: a tile here can't be mined until the tile it maps to is gone.
-  private rockMineBlockedBy: Map<string, string> = new Map()
-  // Pickaxe hit counts per rock tile, keyed by `x,y`. Resets on depletion.
-  private rockHits: Map<string, number> = new Map()
-  private rockBodies: Map<string, MatterJS.BodyType> = new Map()
-  private rockCollision: Map<string, { x: number; y: number; w: number; h: number; kind: ObstacleKind }> = new Map()
-  private rockTileCollision: Map<string, { obs: { x: number; y: number; w: number; h: number; kind: ObstacleKind }; body: MatterJS.BodyType }> = new Map()
-  // Player-placed hitching posts, keyed by `x,y`. Future: rope-throw targets.
+  private rockCollision: Map<string, { obs: { x: number; y: number; w: number; h: number; kind: ObstacleKind }; body: MatterJS.BodyType }[]> = new Map()
+  private rockHitsSeen: Map<string, number> = new Map()
   private placedPostSprites: Map<string, Phaser.GameObjects.Sprite> = new Map()
-  private placedPostKeys: Set<string> = new Set()
-  private placedPostBodies: Map<string, MatterJS.BodyType> = new Map()
-  private placedGateSprites: Map<string, Phaser.GameObjects.Sprite> = new Map()
-  private placedGateBodies: Map<string, MatterJS.BodyType> = new Map()
-  // Static rope-blocker bodies for built plots, keyed by plot index. Stored so
-  // destroying a plot can remove its blocker (posts/crates store theirs the
-  // same way). Empty plots have no entry.
-  private plotBlockerBodies: Map<number, MatterJS.BodyType> = new Map()
-  private crateSprites: Phaser.GameObjects.Sprite[] = []
+  private postRailSprites: Map<string, Phaser.GameObjects.Sprite> = new Map()
+  private postKeys: Set<string> = new Set()
+  private postCollision: Map<string, { x: number; y: number; species: PostSpecies; orientation: PostOrientation; obs: { x: number; y: number; w: number; h: number; kind: ObstacleKind; originX: number; originY: number }; body: MatterJS.BodyType; stamp: number }> = new Map()
+  private postStamp = 0
+  private gates!: GateController
+  private gateDragAnchor: { x: number; y: number } | null = null
+  private gateDragRT: Phaser.GameObjects.RenderTexture | null = null
+  private gateDragStamps: Map<string, Phaser.GameObjects.Sprite> = new Map()
+
+  private plotBlockers: Map<EntityId, { obs: { x: number; y: number; w: number; h: number; kind: ObstacleKind }; body: MatterJS.BodyType }> = new Map()
+
   private placedTroughContainers: Map<string, Phaser.GameObjects.Container> = new Map()
   private placedTroughCollision: { obs: { x: number; y: number; w: number; h: number; kind: ObstacleKind }; body: MatterJS.BodyType }[] = []
-  // Dynamic Matter bodies for placed crates
-  private crateBodies: MatterJS.BodyType[] = []
-  // Public accessor so the rope controller can link a constraint to a crate body.
-  getCrateBody(index: number): MatterJS.BodyType | null {
-    return this.crateBodies[index] ?? null
-  }
-  // Honse sprites — parallel to state.honses by index. Position + depth are
-  // synced from state each frame in update().
-  private honseSprites: Phaser.GameObjects.Sprite[] = []
-  private honseShadows: Phaser.GameObjects.Sprite[] = []
-  private coyoteSprites: Phaser.GameObjects.Sprite[] = []
+  private troughShapeSig: string | null = null
+  private troughLookSig: string | null = null
+  private crates!: CrateController
+  private honseSprites: Map<EntityId, Phaser.GameObjects.Sprite> = new Map()
+  private honseShadows: Map<EntityId, Phaser.GameObjects.Sprite> = new Map()
+  private remotePlayers!: RemotePlayerViews
+
+
+  private honseBells!: HonseBellView
+  private coyotes!: CoyoteController
   private bandits!: BanditController
   private interactMenuTarget: Interactable | null = null
-  private carriedBanditSprite: Phaser.GameObjects.Sprite | null = null
-  private carriedManacleSprite: Phaser.GameObjects.Sprite | null = null
-  private honseBanditSprites: Map<number, { bandit: Phaser.GameObjects.Sprite; manacles: Phaser.GameObjects.Sprite }> = new Map()
-  private npcSprites: Phaser.GameObjects.Sprite[] = []
+  private carriedView!: CarriedBanditView
+  private lastLocalMount: EntityId | null = null
+  private honseBanditSprites: Map<EntityId, { bandit: Phaser.GameObjects.Sprite; manacles: Phaser.GameObjects.Sprite }> = new Map()
+
   private trailSignSprites: Phaser.GameObjects.Sprite[] = []
   private crossroadsSignSprites: Phaser.GameObjects.Sprite[] = []
-  private deadTravelerSprites: Phaser.GameObjects.Sprite[] = []
-  // Player velocity (px/sec), derived each frame from position delta. Bandits
-  // read this to lead their shots.
-  private playerVX = 0
-  private playerVY = 0
+  private graveSprites: Phaser.GameObjects.Sprite[] = []
+  private siteDeadTravelers: { x: number; y: number; header: string; text: string; sprite: string }[] = []
+  private wasInSafeZone = false
   private playerLastX = 0
   private playerLastY = 0
-  // Gun + bullets live in a shared GunController so any scene fires identically.
-  private gun = new GunController(0)
-  // Separate seeded stream for bandit dodge decisions, so consuming randomness for
-  // dodges doesn't desync the bullet-spread stream (determinism stays intact).
-  private banditRng: () => number = makeRng(0)
-  // Separate seeded stream for bandit loot rolls, kept off the dodge/spread streams
-  // so drawing loot never shifts combat randomness.
-  private lootRng: () => number = makeRng(0)
-  private banditIdentityRng: () => number = makeRng(0)
-  private honseRng: () => number = makeRng(0)
-  private depotBubbles: Map<number, Phaser.GameObjects.Container> = new Map()
-  private scriptedNpcs: Map<string, { sprite: Phaser.GameObjects.Sprite; shadow: Phaser.GameObjects.Sprite; obstacle: { x: number; y: number; w: number; h: number; kind: ObstacleKind } | null; body: MatterJS.BodyType | null; spawnX: number; spawnY: number }> = new Map()
+  private bulletViews!: KeyedViews<Bullet, Phaser.GameObjects.Sprite>
+
+  private depotBubbles: Map<EntityId, { container: Phaser.GameObjects.Container; order: PlotState['depotOrder'] }> = new Map()
+
   private worldCtx!: WorldContext
-  // Carcass sprites, parallel to state.carcasses by index.
-  private carcassSprites: Phaser.GameObjects.Sprite[] = []
-  private invulnerableUntil = 0
-  private playerKnockbackVx = 0
-  private playerKnockbackVy = 0
-  private playerKnockbackUntil = 0
-  private honseLastPrint: Map<number, { x: number; y: number }> = new Map()
-  // Dynamic Matter bodies for honses
-  private honseBodies: MatterJS.BodyType[] = []
-  // Position of the rope segment the mounted honse is touching
+  private clickHandlers!: ClickHandlers
+
+  private honseLastPrint: Map<EntityId, { x: number; y: number }> = new Map()
+  private honseBodies: Map<EntityId, MatterJS.BodyType> = new Map()
   private honseRopeContactPoint: { x: number; y: number } | null = null
-  // time.now when the contact point was last refreshed. 
   private honseRopeContactAt = 0
   private honseRopeLine: { ax: number; ay: number; bx: number; by: number } | null = null
   private rope!: RopeController
 
-  // Pipe placement: two-click flow. First click sets the source plot, second
-  // click sets the destination and creates the connection.
-  private pendingPipeFrom: number | null = null
-  // Pipe placement ghosts. A single item_pipe sprite (the inventory picture)
-  // sits on the side of a plot nearest the cursor: 0.65 alpha while hovering,
-  // alpha 1 once the source plot is clicked. The source marker stays pinned on
-  // the side it was clicked; the hover ghost tracks the cursor's current plot.
+  private pendingPipeFrom: EntityId | null = null
   private pipeHoverGhost: Phaser.GameObjects.Sprite | null = null
   private pipeSourceMarker: Phaser.GameObjects.Sprite | null = null
-  // Locked side of the clicked source plot, so its solid pipe doesn't move.
   private pendingPipeSide: 'top' | 'bottom' | 'left' | 'right' | null = null
 
   private postDragAnchor: { x: number; y: number } | null = null
   postDragDiagonal = false
   private troughDragAnchor: { x: number; y: number } | null = null
   private troughDragKind: TroughKind | null = null
-  private troughDragGhosts: Phaser.GameObjects.Sprite[] = []
+
   private postDragSpecies: 'post' | 'cedar_post' | 'iron_post' | 'wood_wall' | null = null
-  // Drag preview composites into a single RenderTexture so overlapping post
-  // sprites don't double up their alpha where they meet. Drawn at full opacity,
-  // shown at 0.65 as one layer.
   private postDragRT: Phaser.GameObjects.RenderTexture | null = null
   private troughDragRT: Phaser.GameObjects.RenderTexture | null = null
   private troughDragStamps: Map<string, Phaser.GameObjects.Sprite> = new Map()
-  // One off-display stamp sprite per texture key. draw() in Phaser 4 buffers the
-  // command and renders at render() time using the object's CURRENT texture, so a
-  // single shared stamp can't have its texture swapped mid-batch — each variant
-  // needs its own sprite.
   private postDragStamps: Map<string, Phaser.GameObjects.Sprite> = new Map()
   private static PIPE_GHOST_ALPHA = 0.65
-  // On-screen length of one item_pipe tile (12px native × scale 2).
   private static PIPE_TILE = 24
-  // Pipe transfer timing. Every PIPE_TICK_MS, each pipe moves up to
-  // PIPE_ITEMS_PER_TICK items from its source plot's output to its dest plot's
-  // input. Stops early when the destination is full.
-  private lastPipeTickAt = 0
-  private static PIPE_TICK_MS = 2000
-  private static PIPE_ITEMS_PER_TICK = 1
-  // Visual pipe sprites drawn between connected plots, keyed by "fromPlot-toPlot".
-  private pipeSprites: Map<string, Phaser.GameObjects.Sprite[]> = new Map()
-  // Arrow sprites showing flow direction on each pipe, same key.
-  private pipeArrows: Map<string, Phaser.GameObjects.Sprite> = new Map()
+  private pipeViews!: KeyedViews<Pipe, { sprites: Phaser.GameObjects.Sprite[]; arrow: Phaser.GameObjects.Sprite; mid: { x: number; y: number } }>
 
   constructor() {
     super('Overworld')
@@ -420,8 +347,6 @@ export class Overworld extends Phaser.Scene {
     this.load.bitmapFont('main', 'minecraftbm.png', 'minecraftbm.xml')
     this.load.bitmapFont('mainSmall', 'minecraftbmsmall.png', 'minecraftbmsmall.xml')
     this.load.bitmapFont('everyday', 'everyday.png', 'everyday.fnt')
-    // real art assets — these take priority over the generated pixel sprites
-    // (loadSprites in create() skips keys that already exist)
     this.load.image('item_flour', 'flour.png')
     this.load.image('field_bg', 'field.png')
     this.load.image('field_bg_patched', 'field_patched.png')
@@ -438,364 +363,193 @@ export class Overworld extends Phaser.Scene {
   create() {
     loadSprites(this)
     clearWildTrees()
-    this.registry.set('gold', state.gold)
+    clearRocks()
+    this.graveSprites = []
+    this.siteDeadTravelers = []
     const detachRegistry = () => {
-      this.registry.events.off('world_command')
       this.registry.events.off('buy-building')
       this.registry.events.off('interior-entered')
       this.registry.events.off('interact-menu-dismissed')
       this.registry.events.off('interior-exited')
+      this.registry.events.off('respawn-requested')
     }
     this.events.once('shutdown', detachRegistry)
     this.events.once('destroy', detachRegistry)
-    this.registry.events.on('world_command', (cmd: WorldCommand) => this.executeWorldCommand(cmd))
+    this.registry.events.on('respawn-requested', () => {
+      if (isTransitioning(this.game)) return
+      ditherSwap(this.game, () => {
+        this.respawnLocal()
+        this.registry.events.emit('player-respawned')
+      })
+    })
 
-    // world background 
     const wb = state.worldBounds
     this.worldBg = this.add.rectangle(wb.minX + wb.width / 2, wb.minY + wb.height / 2, wb.width, wb.height, COLORS.worldBg)
       .setStrokeStyle(2, COLORS.worldBorder)
       .setDepth(-200000)
       .setInteractive()
     this.input.on('pointerup', () => {
-      const ui = this.scene.get('UI') as UI
-      ui.getCursorController()?.setAxeSwung(false)
       if (this.postDragAnchor) {
         const path = this.computePostDragPath()
-        if (path.length <= 1) {
-          this.tryPlacePost(this.postDragAnchor.x, this.postDragAnchor.y)
-        } else {
-          for (const cell of path) this.tryPlacePost(cell.x, cell.y)
-        }
+        const cells = path.length <= 1 ? [this.postDragAnchor] : path
+        const isWall = this.postDragSpecies === 'wood_wall'
+        cells.forEach((cell, i) => {
+          const next = cells[i + 1]
+          const angle = next ? Math.atan2(next.y - cell.y, next.x - cell.x) : 0
+          const railLength = isWall || !next ? 0 : Math.hypot(next.x - cell.x, next.y - cell.y)
+          const tall = isWall && i % WOOD_WALL_TALL_INTERVAL === WOOD_WALL_TALL_INTERVAL - 1
+          submitIntent({ kind: 'place-post', x: cell.x, y: cell.y, diagonal: { angle, railLength }, tall })
+        })
         this.clearPostDragGhosts()
       }
       if (this.troughDragAnchor && this.troughDragKind) {
         const path = this.computeTroughDragPath()
-        const kind = this.troughDragKind
-        if (path.length <= 1) {
-          this.tryPlaceTrough(this.troughDragAnchor.x, this.troughDragAnchor.y, kind)
-        } else {
-          for (const cell of path) this.tryPlaceTrough(cell.x, cell.y, kind)
-        }
+        const cells = path.length <= 1 ? [this.troughDragAnchor] : path
+        for (const cell of cells) submitIntent({ kind: 'place-trough', x: cell.x, y: cell.y })
         this.troughDragAnchor = null
         this.troughDragKind = null
         this.clearTroughDragGhosts()
+      }
+      if (this.gateDragAnchor) {
+        const target = this.gateDragTarget()
+        const { angle, anchors } = gateRow(this.gateDragAnchor.x, this.gateDragAnchor.y, target.x, target.y)
+        for (const a of anchors) submitIntent({ kind: 'place-gate', x: a.x, y: a.y, angle })
+        this.clearGateDragGhosts()
       }
     })
     this.worldBg.on('pointerdown', (p: Phaser.Input.Pointer) => {
       const ui = this.scene.get('UI') as UI
       if (ui.isDialogueOpen()) return
       const drag = ui.getDragController()
-      if (!drag) return   // UI not fully initialized yet (early click during scene boot)
+      if (!drag) return
       const isRight = p.rightButtonDown()
 
-      // A free-floating drag item owns this click. Handle it (drop to world, or
-      // plant a held sapling) before any tool/mount/eat logic so nothing else
-      // fires while something is in hand.
       if (drag.isHolding()) {
-        if (isRight) return  // right-click while holding does nothing on the world
-        // Over inventory UI (bottom bar or an open panel) → keep in hand.
-        if (ui.isPointerOverInventory(p.x, p.y)) return
-        const heldStack = drag.peekHeldStack()
-        if (heldStack && heldStack.type === 'cottonwood_sapling') {
-          if (this.tryPlantFromStack(p.worldX, p.worldY, heldStack)) {
-            if (heldStack.count <= 0) drag.takeHeld()
-            else drag.refreshHeldVisual()
-            return
-          }
-        }
-        const stack = drag.takeHeld()
-        if (stack) this.dropStack(p.worldX, p.worldY, stack)
+        if (!isRight && !ui.isPointerOverInventory(p.x, p.y)) submitIntent({ kind: 'cursor-to-world', x: p.worldX, y: p.worldY })
         return
       }
 
-
-      // Left-click with food selected eats it (same as right-click). Skip while
-      // dragging a stack — that click is a drop, not an eat.
-      if (!isRight && !drag.isHolding() && this.peekSelectedEdibleDef()) {
-        if (this.eatSelectedFood()) return
-      }
-
-
-      // While mounted: a left-click dismounts ONLY when it lands near the
-      // ridden honse (resolver returns 'dismount'). Destructive actions (untie
-      // rope, destroy post/crate/plot, chop, mine) take precedence — they're
-      // targeted clicks that should work from horseback. Right-click still
-      // dismounts unconditionally (unless it's an eat).
-      if (state.mounted !== null) {
-        const heldEdible = isRight && drag.isHolding() ? drag.peekEdibleDef() : undefined
-        const selectedEdible = isRight ? this.peekSelectedEdibleDef() : undefined
-        const rightClickEats = isRight && (heldEdible || selectedEdible)
-
-        if (!isRight) {
-          const action = this.resolveOverworldAction(p.worldX, p.worldY)
-          if (action && (action.kind === 'untie-rope' || action.kind === 'destroy-post'
-            || action.kind === 'destroy-crate' || action.kind === 'destroy-plot'
-            || action.kind === 'destroy-pipe'
-            || action.kind === 'chop-tree' || action.kind === 'mine-rock')) {
-            // skip dismount — fall through to normal action dispatch
-          } else if (action?.kind === 'dismount') {
-            this.dismount()
-            return
-          }
-        } else if (!rightClickEats) {
-          this.dismount()
-          return
-        }
-      }
-      // Not mounted: if the player is close enough to a honse, left-click mounts.
-      // Refuse if a rope is in-flight/attached or a tool is selected (those
-      // clicks have their own meaning).
-      if (!isRight && state.mounted === null && !this.rope.isAttached() && !state.getSelectedTool()) {
-        if (state.carriedBandit) {
-          const nearHonse = this.canMount()
-          if (nearHonse !== null) {
-            this.openCarryHonseMenu(nearHonse)
-            return
-          }
-        } else {
-          if (this.mountNearestHonse()) return
-        }
-      }
-
-      // right-click: eat from held cursor, or from selected hotbar slot
       if (isRight) {
-        const heldDef = drag.isHolding() ? drag.peekEdibleDef() : undefined
-        if (heldDef && drag.tryEatHeld()) {
-          state.applyFoodEffects(heldDef, this.registry)
-          this.spawnCrumbs(this.player.x, this.player.y, heldDef.crumbColor!)
-          return
-        }
         if (this.eatSelectedFood()) return
-        return  // right-click with non-food does nothing on the world
+        if (getLocalPlayer().mounted !== null) submitIntent({ kind: 'dismount' })
+        return
       }
 
-      if (this.rope.untieAtClick(p.worldX, p.worldY, this.player.x, this.player.y, TOOL_RANGE)) return
-      if (state.inventory[state.selectedInventorySlot]?.type === 'pipe' && p.leftButtonDown()) {
+      const self = getLocalPlayer()
+      if (self.inventory[self.selectedInventorySlot]?.type === 'pipe' && p.leftButtonDown()) {
         if (this.handlePipeClick(p.worldX, p.worldY)) return
       }
       if (this.pendingPipeFrom !== null) { this.clearPipeGhosts() }
-      if (state.isShovelSelected()) {
-        this.tryDig(p.worldX, p.worldY)
-        return
-      }
-      if (this.trySaplingPlant(p.worldX, p.worldY)) return
-      if (this.tryPlaceDeed(p.worldX, p.worldY)) return
-      if (this.tryMalletClick(p.worldX, p.worldY)) return
       {
-        const slotIdx = state.selectedInventorySlot
-        const stack = state.inventory[slotIdx]
-        if (stack && this.bandits.tryManacle(p.worldX, p.worldY, stack, slotIdx)) return
+        const slotIdx = self.selectedInventorySlot
+        const stack = self.inventory[slotIdx]
+        if (submitIntent({ kind: 'manacle', x: p.worldX, y: p.worldY })) return
+        if (stack?.type === 'bell') {
+          const target = findHonseAt(state.honses, p.worldX, p.worldY)
+          if (target && submitIntent({ kind: 'bell-animal', honseId: target.id, slot: slotIdx })) return
+        }
       }
-      if (!state.getSelectedTool()) {
-        const scopedIdx = this.bandits.tryClickManacled(p.worldX, p.worldY)
-        if (scopedIdx !== null) {
+      if (!getLocalPlayer().getSelectedTool()) {
+        if (this.bandits.manacledAt(p.worldX, p.worldY)) {
           const target = this.findNearestInteractable(this.player.x, this.player.y)
           if (target && target.options.length > 1) this.openInteractMenu(target)
           return
         }
       }
       if (this.tryTalkToNpc(p.worldX, p.worldY)) return
-      const action = this.resolveOverworldAction(p.worldX, p.worldY)
-      if (action) {
-        const heldType = state.inventory[state.selectedInventorySlot]?.type
-        const heldDef = heldType ? ITEMS[heldType] : undefined
-        const damage = heldDef?.combat != null
-          ? (heldDef.chopping != null ? 3 : heldDef.mining != null ? 1 : 0)
-          : 0
-        switch (action.kind) {
-          case 'chop-tree':
-          case 'mine-rock':
-          case 'destroy-post':
-          case 'destroy-crate':
-          case 'destroy-gate':
-          case 'destroy-plot':
-          case 'destroy-pipe':
-          case 'destroy-wood':
-          case 'tool-generic':
-            ui.getCursorController().setAxeSwung(true)
-            if (damage > 0 && this.tryMeleeEnemy(p.worldX, p.worldY, damage)) return
-            break
-        }
-        switch (action.kind) {
-          case 'chop-tree': if (this.tryChop(p.worldX, p.worldY)) return; break
-          case 'mine-rock': if (this.tryMine(p.worldX, p.worldY)) return; break
-          case 'destroy-post': if (this.destroyPostAt(action.targetIndex)) return; break
-          case 'destroy-crate': if (this.destroyCrateAt(action.targetIndex)) return; break
-          case 'destroy-gate': if (this.destroyGateAt(action.targetIndex)) return; break
-          case 'destroy-plot': if (this.destroyPlotAt(action.targetIndex)) return; break
-          case 'destroy-pipe': this.removePipe(action.targetIndex); return
-          case 'destroy-wood': if (this.tryPickupWood(p.worldX, p.worldY)) return; break
-        }
-        if (heldDef?.chopping != null || heldDef?.mining != null) {
-          if (this.tryDestroyTrough(p.worldX, p.worldY)) return
-        }
-      }
-      if (state.inventory[state.selectedInventorySlot]?.type === 'quirt' && state.mounted !== null) {
-        this.horseGear = (this.horseGear + 1) % 3
-        return
-      }
-      // post selected? start a drag to place a line of posts on release
-      const postStack = state.inventory[state.selectedInventorySlot]
-      if (postStack && (postStack.type === 'post' || postStack.type === 'cedar_post' || postStack.type === 'iron_post' || postStack.type === 'wood_wall')) {
-        const POST_GRID = this.postGridFor(postStack.type)
-        const sx = Math.round(p.worldX / POST_GRID) * POST_GRID
-        const sy = Math.round(p.worldY / POST_GRID) * POST_GRID
-        const dx = sx - this.player.x
-        const dy = sy - this.player.y
-        if (dx * dx + dy * dy <= TOOL_RANGE * TOOL_RANGE) {
-          this.postDragAnchor = { x: sx, y: sy }
-          this.postDragSpecies = postStack.type as 'post' | 'cedar_post' | 'iron_post' | 'wood_wall'
-          return
-        }
-      }
-      // crate selected? try to place it in the world
-      if (this.tryPlaceCrate(p.worldX, p.worldY)) return
-      if (this.tryPlacePlank(p.worldX, p.worldY)) return
-      if (this.tryPlaceDecor(p.worldX, p.worldY)) return
-      // trough-kind item selected? start a drag to lay a line on release
-      const troughStack = state.inventory[state.selectedInventorySlot]
-      const troughKind: TroughKind | null =
-        troughStack?.type === 'water' ? 'water' :
-        troughStack?.type === 'hay' ? 'hay' :
-        null
-      if (troughKind) {
-        const T = WOOD_TILE
-        const wb = state.worldBounds
-        const sx = Math.floor((p.worldX - wb.minX) / T) * T + wb.minX + T / 2
-        const sy = Math.floor((p.worldY - wb.minY) / T) * T + wb.minY + T / 2
-        const dx = sx - this.player.x
-        const dy = sy - this.player.y
-        if (dx * dx + dy * dy <= TOOL_RANGE * TOOL_RANGE) {
-          this.troughDragAnchor = { x: sx, y: sy }
-          this.troughDragKind = troughKind
-          return
-        }
-      }
-      if (this.tryPlaceGate(p.worldX, p.worldY)) return
-      // rope selected? Throw goes through the rope controller, which consumes
-      // one rope when the throw resolves (caught-and-thrown, or missed).
-      const sel = state.inventory[state.selectedInventorySlot]
-      if (sel && sel.type === 'rope' && this.rope.throw(p.worldX, p.worldY)) return
-      const selDef = sel ? ITEMS[sel.type] : null
-      if (selDef && selDef.gunSpread != null) {
-        if (this.gun.fire(this, this.player.x, this.player.y, p.worldX, p.worldY)) {
-          spookHonsesFromShot(state.honses, this.player.x, this.player.y, state.gameTime, this.honseRng, state.mounted)
-        }
-        return
-      }
-      if (!state.getSelectedTool() && this.toggleGate(p.worldX, p.worldY)) return
+      dispatchClick(this.clickHandlers, this.resolveOverworldAction(p.worldX, p.worldY), p.worldX, p.worldY)
     })
 
-    const cx = WORLD_ORIGIN.minX + WORLD_ORIGIN.width / 2
-    const cy = WORLD_ORIGIN.minY + WORLD_ORIGIN.height / 2
+    const { x: cx, y: cy } = worldSpawn()
 
-    const plotDeps = {
-      onPipeClick: (wx: number, wy: number) => this.handlePipeClick(wx, wy),
-      onDestroyPlot: (wx: number, wy: number) => this.tryDestroyPlot(wx, wy),
-    }
-    for (let i = 0; i < state.plots.length; i++) {
-      const plot = state.plots[i]
-      const view = attachPlotView(this, i, this.plotViews, plotDeps)
-      if (plot.built === 'empty') continue
-      view.priceTag.destroy()
-      view.building = this.add.sprite(view.x, view.y, plot.built).setScale(SPRITE_SCALE).setDepth(view.y + 8)
-      const plotAABB = { x: view.x - 24, y: view.y - 24, w: 48, h: 48, kind: 'building' as ObstacleKind }
-      this.obstacles.push(plotAABB)
-      this.plotBlockerBodies.set(i, this.addBlocker(plotAABB))
-      const def = BUILDINGS[plot.built]
-      view.nameLabel = createOutlinedLabel(
-        this,
-        view.x,
-        view.y - PLOT_SIZE / 2 - 4,
-        def.name,
-        'mainSmall',
-        FONT.desc,
-        COLORS.white,
-        COLORS.black,
-        2,
-      ).setDepth(100000)
-      if (plot.built === 'depot') {
-        if (!plot.depotOrder) plot.depotOrder = rollDepotOrder()
-        this.buildDepotBubbles(i)
-      }
-    }
+    this.plotViews = new Map()
+    this.plotBlockers = new Map()
+    this.depotBubbles = new Map()
+    this.syncPlots()
 
-    // Trail-side sites (houses + towns) and the authored lone house are
-    // instantiated later — after the world grows west and after the fixed-
-    // structure render loop — so their grass writes land and sprites draw once.
+    this.pipeViews = new KeyedViews(
+      pipe => String(pipe.id),
+      pipe => this.drawPipe(pipe),
+      view => {
+        for (const s of view.sprites) s.destroy()
+        view.arrow.destroy()
+        this.spawnParticles(view.mid.x, view.mid.y, spriteColors('item_pipe'))
+      },
+    )
+    this.pipeViews.sync(state.pipes.values())
 
-    // procedural world decor — scatter cow skulls (wide buffer), pebbles + grass (plot footprint only)
-    const exclusions = this.plotViews.map(v => ({ x: v.x, y: v.y, radius: 100 }))
-    exclusions.push({ x: cx, y: cy, radius: 60 })  // also clear the spawn point
-    // world structures (shops, church, etc.) — rocks must keep clear of buildings
+    const exclusions = [...this.plotViews.values()].map(v => ({ x: v.x, y: v.y, radius: 100 }))
+    exclusions.push({ x: cx, y: cy, radius: 60 })
     for (const s of state.worldStructures) {
       exclusions.push({ x: s.x, y: s.y, radius: 120 })
     }
-    // non-enterable roofed houses (not in worldStructures, tracked separately)
     for (const h of this.roofedHousePositions) {
       exclusions.push({ x: h.x, y: h.y, radius: 120 })
     }
-    // authored trees, yuccas, grove, corral, decor posts, corral house — all at
-    // fixed coordinates, so they're known before gen even though they render later.
-    // Trees above abandoned house + nursery tree
     for (const [tx, ty] of [[2080,3340],[2120,3290],[3220,160]]) {
       exclusions.push({ x: tx, y: ty, radius: 60 })
     }
-    // Oasis grove (10 cottonwoods)
     for (const [tx, ty] of [[3780,2240],[3880,2200],[3980,2260],[4060,2320],[3820,2340],[3940,2360],[4040,2400],[3800,2440],[3920,2460],[4000,2500]]) {
       exclusions.push({ x: tx, y: ty, radius: 60 })
     }
-    // Yuccas by nursery
     for (const [yx, yy] of [[3120,210],[3136,208],[3128,224],[3144,222]]) {
       exclusions.push({ x: yx, y: yy, radius: 40 })
     }
-    // Starter corral posts + corral house
     for (const [px, py] of [[3720,1460],[3730,1460],[3740,1460],[3750,1460],[3760,1460],[3770,1460],[3780,1460],[3720,1470],[3720,1480],[3720,1490],[3720,1500],[3720,1510],[3730,1510],[3740,1510],[3750,1510],[3760,1510],[3770,1510],[3780,1510]]) {
       exclusions.push({ x: px, y: py, radius: 40 })
     }
-    exclusions.push({ x: 3790, y: 1480, radius: 120 })  // corral house
-    // Decor posts
+    exclusions.push({ x: 3790, y: 1480, radius: 120 })
     for (const [px, py] of [[3280,1070],[3290,1070],[3330,1070],[3380,1070],[3410,1070],[2960,220],[2970,220],[2980,220],[2990,220]]) {
       exclusions.push({ x: px, y: py, radius: 40 })
     }
-    // ground texture only avoids the plot footprint itself (so pebbles/grass appear right up to plot edges)
-    const tightExclusions = this.plotViews.map(v => ({ x: v.x, y: v.y, radius: 61 }))
+    const tightExclusions = [...this.plotViews.values()].map(v => ({ x: v.x, y: v.y, radius: 61 }))
     const layout = generateWorld({
       seed: state.worldSeed,
       worldSize: WORLD_ORIGIN.width,
       exclusions,
       tightExclusions,
     })
-    this.gun = new GunController(state.worldSeed + 7777)
-    this.banditRng = makeRng(state.worldSeed + 9001)
-    this.lootRng = makeRng(state.worldSeed + 4242)
-    this.banditIdentityRng = makeRng(state.worldSeed + 5150)
-    this.honseRng = makeRng(state.worldSeed + 3737)
+    this.bulletViews = new KeyedViews<Bullet, Phaser.GameObjects.Sprite>(
+      b => String(b.id),
+      b => createBulletSprite(this, b, OVERWORLD_BULLET_W, OVERWORLD_BULLET_H, null),
+      s => s.destroy(),
+      (s, b) => s.setPosition(b.x, b.y),
+    )
+
     this.bandits = new BanditController({
       scene: this,
       interiorKey: undefined,
-      getPlayer: () => ({ x: this.player.x, y: this.player.y, vx: this.playerVX, vy: this.playerVY }),
       collidesAt: (px, py) => this.collidesAt(px, py, undefined, true),
       blocksLineOfSight: (px, py) => this.collidesAt(px, py, undefined, true, true),
-      fireHostile: (bx, by, dx, dy) => this.fireBanditBullet(bx, by, dx, dy),
-      getPlayerBullets: () => this.gun.bullets.filter(bl => !bl.fromBandit).map(bl => ({ x: bl.x, y: bl.y, vx: bl.vx, vy: bl.vy })),
-      lootRng: this.lootRng,
-      dodgeRng: this.banditRng,
-      identityRng: this.banditIdentityRng,
-      getTetherAnchor: (i) => this.rope.getBanditTetherAnchor(i),
-      playerSafe: () => this.playerInSafeZone(),
+      fireHostile: (bx, by, dx, dy) => fireHostile(null, bx, by, dx, dy),
+      getPlayerBullets: () => bulletsIn(null).filter(bl => bl.owner !== null),
+
+      getTetherAnchor: (id) => creatureTetherAnchor('bandit', id, null),
       banditSpriteScale: PLAYER_SCALE,
       manacleOutlineColor: COLORS.worldBg,
-      onBanditKilled: (bodyId, wasManacled) => {
-        if (!wasManacled) return
-        const body = state.banditBodies.find(b => b.id === bodyId)
-        if (body) this.dropStack(body.x, body.y, { type: 'manacles', count: 1 })
+      onBanditKilled: (body, wasManacled) => {
+        if (wasManacled) this.drops.drop(body.x, body.y, { type: 'manacles', count: 1 })
       },
+    })
+    this.bandits.rehydrateSprites()
+    this.coyotes = new CoyoteController({
+      scene: this,
+      collidesAt: (px, py) => this.collidesAt(px, py, undefined, true),
+      getTetherAnchor: (id) => creatureTetherAnchor('coyote', id, null),
+      damagePlayer: (peerId, amount) => this.damagePlayer(peerId, amount),
+
+    })
+    this.carriedView = new CarriedBanditView(this, {
+      banditScale: PLAYER_SCALE,
+      manacleScale: OVERWORLD_MANACLE_ICON_SCALE,
+      manacleDY: BANDIT_MANACLE_ICON_DY,
+      manacleOutlineColor: COLORS.worldBg,
     })
     this.decorData.push(...layout.decor)
     for (const r of layout.rocks) {
       this.spawnRockFormation(r.x, r.y)
     }
+    let minerRock: { x: number; y: number } | null = null
     if (layout.rocks.length > 0) {
       let nearest = layout.rocks[0]
       let bestSq = (nearest.x - cx) * (nearest.x - cx) + (nearest.y - cy) * (nearest.y - cy)
@@ -803,127 +557,91 @@ export class Overworld extends Phaser.Scene {
         const dSq = (r.x - cx) * (r.x - cx) + (r.y - cy) * (r.y - cy)
         if (dSq < bestSq) { nearest = r; bestSq = dSq }
       }
-      const minerX = nearest.x + 40
-      const minerY = nearest.y + 20
-      const exists = state.npcs.some(n => n.x === minerX && n.y === minerY)
-      if (!exists) {
-        state.npcs.push({
-          x: minerX, y: minerY, name: 'Miner', sprite: 'miner',
-          graph: 'miner',
-          lines: [],
-        })
-      }
+      minerRock = nearest
     }
-    // fixed landmark heap near spawn — NOT procedural. Always in the same spot
-    // every world so the player has a known, reliable rock to mine once they
-    // get the pickaxe. The seeded cluster above is the real deposit; this is
-    // the tutorial anchor.
+    this.npcs = new NpcController({
+      scene: this,
+      events: this.registry.events,
+
+      addSolid: (aabb) => this.addSolid(aabb),
+      boxBlocked: (x, y, w, h) => this.boxBlocked(x, y, w, h),
+      personHalf: PLAYER_HALF,
+      spriteScale: PLAYER_SCALE,
+    }, buildNpcDefs(minerRock))
     this.spawnRockFormation(cx - 240, cy + 380)
-    // Seed buried treasure from the layout into scene-local caches, then
-    // filter out anything the player has already dug up (positions live in
-    // state.dugSpots). Buried arrays are regenerated from the seed on every
-    // scene create — they're not persisted. dugSpots is persisted.
-    const DUG_RADIUS_SQ = 24 * 24
-    const alreadyDug = (p: { x: number; y: number }) => {
-      for (const d of state.dugSpots) {
-        const dx = d.x - p.x, dy = d.y - p.y
-        if (dx * dx + dy * dy < DUG_RADIUS_SQ) return true
-      }
-      return false
-    }
-    this.buriedItems = layout.buried
-      .map(b => ({ x: b.x, y: b.y, reward: b.reward }))
-      .filter(b => !alreadyDug(b))
-    this.buriedGems = layout.buriedGems
-      .map(g => ({ x: g.x, y: g.y, type: g.type }))
-      .filter(g => !alreadyDug(g))
-    this.buriedLockboxes = layout.buriedLockboxes
-      .map(lb => ({ x: lb.x, y: lb.y, lockboxType: lb.lockboxType, tools: lb.tools.slice(), side: lb.side.slice() }))
-      .filter(lb => !alreadyDug(lb))
-    this.buriedKeys = layout.buriedKeys
-      .map(k => ({ x: k.x, y: k.y, keyType: k.keyType }))
-      .filter(k => !alreadyDug(k))
-    // restore any dirt patches already in state
-    for (const d of state.dugSpots) {
-      const sprite = this.add.sprite(d.x, d.y, 'dirt_patch').setScale(2).setDepth(1)
-      this.dugSprites.set(`${d.x},${d.y}`, sprite)
-    }
-    // restore any dropped items already in state — they were already on the
-    // ground, so no jump; they just start floating.
-    this.droppedSprites = state.droppedItems.map(d =>
-      this.spawnDroppedSprite(d.x, d.y, d.stack.type, false)
+    clearBuried()
+    addBuried(layout)
+    const pointKey = (p: { x: number; y: number }) => `${p.x},${p.y}`
+    this.dugViews = new KeyedViews(pointKey, d => this.add.sprite(d.x, d.y, 'dirt_patch').setScale(2).setDepth(1), v => v.destroy())
+    this.revealedViews = new KeyedViews(pointKey, r => this.add.sprite(r.x, r.y, 'gold_coin').setScale(2).setDepth(2), v => v.destroy())
+    this.digViews = new KeyedViews(
+      d => `${d.peerId},${d.x},${d.y}`,
+      d => {
+        const sprite = this.add.sprite(d.x, d.y, ITEMS[d.tool].digSprite ?? DEFAULT_DIG_SPRITE)
+          .setOrigin(0.5, 1)
+          .setScale(2)
+          .setDepth(Overworld.DIG_SPRITE_DEPTH)
+        let wave = 0
+        const timer = this.time.addEvent({
+          delay: Overworld.DIG_PARTICLE_INTERVAL_MS,
+          loop: true,
+          callback: () => this.spawnParticles(d.x, d.y, COLORS.dirtDig, wave++),
+        })
+        return { sprite, timer }
+      },
+      v => { v.timer.remove(false); v.sprite.destroy() },
     )
-    // restore any placed posts already in state
-    for (const p of state.placedPosts) {
-      this.placedPostKeys.add(`${p.x},${p.y}`)
-      const postObs = this.makePostObstacle(p.x, p.y)
-      this.obstacles.push(postObs)
-      this.placedPostBodies.set(`${p.x},${p.y}`, this.makePostBlocker(p.x, p.y))
-    }
-    for (const place of Object.values(PLACES)) {
-      for (const g of place.gates) {
-        state.placedGates.push({ x: g.x, y: g.y, vertical: this.isVerticalGate(g.x, g.y), open: false, swingX: 0, swingY: 0 })
-      }
-    }
-    for (const g of state.placedGates) {
-      const tex = this.gateSpriteTex(g)
-      const pos = this.gateSpritePos(g)
-      const sprite = this.add.sprite(pos.sx, pos.sy, tex).setScale(2).setDepth(g.y - 8)
-      if (pos.flip) sprite.setFlipX(true)
-      this.placedGateSprites.set(`${g.x},${g.y}`, sprite)
-      const obs = this.makeGateObstacle(g)
-      this.obstacles.push(obs)
-      this.placedGateBodies.set(`${g.x},${g.y}`, this.addBlocker(obs))
-    }
-    for (const wy of FORT_WATER_YS) {
-      state.placedTroughs.push({ x: FORT_WATER_X, y: wy, kind: 'water', fill: TROUGH_PER_TILE_CAP.water, displayLevel: TROUGH_FILL_LEVELS })
-    }
-    this.rebuildTroughCollision()
-    this.rebuildTroughs()
-    // restore any placed containers already in state (contents persist on the entry)
-    for (const c of state.placedCrates) {
-      this.spawnContainer(c.x, c.y, c.item ?? 'crate')
-    }
-    // restore any revealed-but-uncollected coins
-    for (const r of state.revealedItems) {
-      this.spawnRevealedCoinSprite(r.x, r.y)
-    }
+    this.drops = new DroppedItemController({
+      scene: this,
+      items: state.droppedItems,
+      toWorld: IDENTITY_SPACE,
+      toStored: IDENTITY_SPACE,
+      scaleMult: OVERWORLD_DROP_SCALE_MULT,
+      outlineColor: null,
+      onDrop: (x, y, stack) => this.logPlacement(stack.type, x, y),
+    })
+    this.syncPosts()
 
-    // Trail-side sites already instantiated above (before exclusions).
-    // Render loop below picks them up from state.worldStructures.
+    this.syncTroughs()
+    this.crates = new CrateController({
+      scene: this,
+      interiorKey: undefined,
+      scaleMult: OVERWORLD_CONTAINER_SCALE_MULT,
+      massMult: OVERWORLD_CONTAINER_SCALE_MULT,
+      depthOffset: OVERWORLD_CRATE_DEPTH_OFFSET,
+      obstacles: this.obstacles,
+      onPointerDown: (_crate, p) => this.onCratePointerDown(p),
+      dropStack: (x, y, stack, flyFromX) => this.drops.drop(x, y, stack, flyFromX),
+    })
+    this.gates = new GateController({
+      scene: this,
+      obstacles: this.obstacles,
+      depthOffset: OVERWORLD_GATE_DEPTH_OFFSET,
+    })
 
-    // Fixed long houses roll a per-world brown from LONG_HOUSE_TINTS, same as the
-    // procedural settlement long houses — seeded by world + position so each one
-    // varies between worlds but stays stable within a world.
     for (const s of state.worldStructures) {
       const effectiveSprite = s.sprite ?? WORLD_STRUCTURES[s.type].sprite
       if ((effectiveSprite !== 'long_house' && effectiveSprite !== 'longhouse') || s.tint !== undefined) continue
-      const tintRng = makeRng((state.worldSeed + Math.floor(s.x) * 31 + Math.floor(s.y) * 17) >>> 0)
+      const tintRng = makeRng(positionSeed(SEED_SALT.longhouseTint, s.x, s.y))
       s.tint = Overworld.LONG_HOUSE_TINTS[Math.floor(tintRng() * Overworld.LONG_HOUSE_TINTS.length)]
     }
 
-    // fixed world structures (shop, church, ...) — render at their hardcoded positions
     for (const s of state.worldStructures) {
       const def = WORLD_STRUCTURES[s.type]
       const bottomY = s.y + 24 - 16
       const effectiveSprite = s.sprite ?? def.sprite
       if (effectiveSprite === 'longhouse') {
         if (!this.textures.exists('longhouse_walls')) spriteToTexture(this, 'longhouse_walls', longhouseWallLayer())
-        const { roofMain, roofStripe } = this.rollHouseColors(state.worldSeed + s.x * 71 + s.y * 31)
+        const { roofMain, roofStripe } = this.rollHouseColors(positionSeed(SEED_SALT.houseColors, s.x, s.y))
         const roofKey = `longhouse_roof_${s.x}_${s.y}`
         spriteToTexture(this, roofKey, recolorLonghouseRoof(roofMain, roofStripe))
-        const wallRng = makeRng((state.worldSeed + Math.floor(s.x) * 31 + Math.floor(s.y) * 17) >>> 0)
+        const wallRng = makeRng(positionSeed(SEED_SALT.longhouseWalls, s.x, s.y))
         const wallInt = Overworld.LONG_HOUSE_TINTS[Math.floor(wallRng() * Overworld.LONG_HOUSE_TINTS.length)]
         this.add.sprite(s.x, s.y, 'longhouse_walls').setScale(3).setDepth(s.y + 8).setTint(wallInt)
         this.add.sprite(s.x, s.y, roofKey).setScale(3).setDepth(s.y + 9)
         continue
       }
       if (s.type === 'house_roof' || s.type === 'house_roof_double') {
-        // Houses are recolored per-instance by placeRoofedHouse (rolls roof +
-        // wall color from a position seed, different every game). Authored
-        // house_roof structures MUST route through it — never draw house_roof
-        // as a flat sprite here, or it renders untinted. The site path
-        // (~placeRoofedHouse call near the walkable-site loop) does the same.
         this.placeRoofedHouse(s.x, s.y, def.scale, undefined, s.type === 'house_roof_double')
         continue
       }
@@ -945,13 +663,9 @@ export class Overworld extends Phaser.Scene {
       if (s.flipX) spr.setFlipX(true)
       const tint = s.tint ?? def.tint
       if (tint !== undefined) spr.setTint(tint)
-      // shops get a mirrored copy at the same position so the building reads wider
       if (s.type === 'shop' || s.type === 'general_store') {
-        // mirror to the right, snug against the original. Sprite's right side
-        // has 4px of native padding, so offset by content width not full width.
         const mirror = this.add.sprite(s.x + 24, s.y, def.sprite).setScale(def.scale).setFlipX(true).setDepth(bottomY)
         if (tint !== undefined) mirror.setTint(tint)
-        // building footprint covers both halves: x ranges ~[-24, +48], y ~±24
         this.obstacles.push({ x: s.x - 24, y: s.y - 24, w: 72, h: 48, kind: 'building' as ObstacleKind })
       } else if (def.hitbox) {
         this.obstacles.push({ x: s.x - def.hitbox.w / 2, y: s.y - def.hitbox.h / 2, w: def.hitbox.w, h: def.hitbox.h, kind: 'building' as ObstacleKind })
@@ -960,16 +674,19 @@ export class Overworld extends Phaser.Scene {
       }
     }
 
-    // fixed authored decor near spawn / in authored towns
-    for (const d of state.worldSolidDecor) {
-      this.placeSolidDecor(d.type, d.x, d.y)
-    }
+    this.placedDecor = new PlacedDecorController({
+      scene: this,
+      items: state.placedDecor,
+      toWorld: (x, y) => ({ x, y }),
+      toStored: (x, y) => ({ x, y }),
+      scaleMult: OVERWORLD_DECOR_SCALE_MULT,
+      outlineColor: null,
+      onDestroyed: (x, y, type) => this.drops.drop(x, y, { type, count: 1 }),
+    })
     for (const d of state.worldDecor) {
       this.placeVisualDecor(d.sprite, d.x, d.y, d.scale, d.depth)
     }
 
-    // ---- TREES ABOVE ABANDONED HOUSE ---- 12px sprite at scale 3 = 36px tall.
-    // House center is at (2100, 3400); two trees stacked vertically above it.
     {
       const treePositions: [number, number][] = [
         [2080, 3340],
@@ -980,24 +697,17 @@ export class Overworld extends Phaser.Scene {
       }
     }
 
-    // ---- DECOR NEAR LAND OFFICE / NURSERY ---- cottonwood to the side.
-    // Land Office at (2930, 104), Nursery at (3000, 104).
     {
       this.placeTree(3220, 160)
     }
 
-    // ---- OASIS GROVE ---- 10 cottonwoods clustered ~1600px east of plot
-    // center on a patch of brush ground. Trees hand-placed (not grid) so it
-    // reads as a grove, not a farm. Brush tiles painted underneath with a
-    // feathered edge — perimeter tiles are randomly skipped so the patch
-    // fades into the cream rather than ending in a hard square.
     {
       const gx = 3896
       const gy = 2376
       const TILE = 16
       const halfW = 14
       const halfH = 10
-      const groveRng = makeRng(state.worldSeed + 9999)
+      const groveRng = makeRng(seedFor(SEED_SALT.grove))
       for (let ty = -halfH; ty <= halfH; ty++) {
         for (let tx = -halfW; tx <= halfW; tx++) {
           const ndx = tx / halfW
@@ -1009,166 +719,100 @@ export class Overworld extends Phaser.Scene {
           state.setTerrainAt(gx + tx * TILE, gy + ty * TILE, Terrain.Grass)
         }
       }
-      // Trees scattered by seeded value noise so they clump like a real grove
-      // (varies per world) instead of fixed hand-placed spots. placeTree decides
-      // alive/dead from the terrain underneath: grass core → living cottonwoods,
-      // salt margin → dead trees. Target 8-12, min-spaced.
-      const TREE_SEED = (state.worldSeed + 9998) >>> 0
-      const noiseRng = makeRng(TREE_SEED)
-      // value-noise field: per integer cell a random value, bilinearly blended
-      const cell = 64
-      const cellVal = (cx2: number, cy2: number) => {
-        let h = (Math.imul(cx2 | 0, 374761393) ^ Math.imul(cy2 | 0, 668265263) ^ TREE_SEED) >>> 0
-        h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0
-        return (h >>> 0) / 4294967296
-      }
-      const noiseAt = (x: number, y: number) => {
-        const fx = x / cell, fy = y / cell
-        const x0 = Math.floor(fx), y0 = Math.floor(fy)
-        const sx = fx - x0, sy = fy - y0
-        const n00 = cellVal(x0, y0), n10 = cellVal(x0 + 1, y0)
-        const n01 = cellVal(x0, y0 + 1), n11 = cellVal(x0 + 1, y0 + 1)
-        const ix0 = n00 + (n10 - n00) * sx
-        const ix1 = n01 + (n11 - n01) * sx
-        return ix0 + (ix1 - ix0) * sy
-      }
+      const groveTreeSeed = seedFor(SEED_SALT.groveTrees)
+      const noiseRng = makeRng(groveTreeSeed)
+      const groveNoiseCell = 64
+      const groveTreesMin = 8
+      const groveTreesRange = 5
       const placedTrees: [number, number][] = []
       const TREE_SPACING = 70
       const spacingSq2 = TREE_SPACING * TREE_SPACING
       const spanX = halfW * TILE, spanY = halfH * TILE
       const tryPlaceGroveTree = (x: number, y: number) => {
         const ndx = (x - gx) / spanX, ndy = (y - gy) / spanY
-        if (ndx * ndx + ndy * ndy > 1) return false           // outside grove ellipse
+        if (ndx * ndx + ndy * ndy > 1) return false
         for (const [px, py] of placedTrees) {
           const dx = x - px, dy = y - py
-          if (dx * dx + dy * dy < spacingSq2) return false     // too close to another tree
+          if (dx * dx + dy * dy < spacingSq2) return false
         }
         placedTrees.push([x, y])
         this.placeTree(x, y)
         return true
       }
-      // Candidate sweep over the grove box; the noise threshold makes clumps. Two
-      // passes lowering the threshold so the count lands in 8-12 regardless of seed.
-      const candidates: [number, number, number][] = []   // x, y, noise
+      const candidates: [number, number, number][] = []
       const STEP = 28
       for (let y = gy - spanY; y <= gy + spanY; y += STEP) {
         for (let x = gx - spanX; x <= gx + spanX; x += STEP) {
           const jx = x + (noiseRng() - 0.5) * STEP
           const jy = y + (noiseRng() - 0.5) * STEP
-          candidates.push([jx, jy, noiseAt(jx, jy)])
+          candidates.push([jx, jy, valueNoise(groveTreeSeed, jx, jy, groveNoiseCell)])
         }
       }
-      candidates.sort((a, b) => b[2] - a[2])   // densest-noise first → forms groves
-      // Per-world target count (8-12) so the grove's size varies, not just layout.
-      const targetCount = 8 + Math.floor(noiseRng() * 5)   // 8..12
+      candidates.sort((a, b) => b[2] - a[2])
+      const targetCount = groveTreesMin + Math.floor(noiseRng() * groveTreesRange)
       for (const [x, y] of candidates) {
         if (placedTrees.length >= targetCount) break
         tryPlaceGroveTree(x, y)
       }
     }
 
-    // Authored fences: single posts come from state (built in init, rendered by
-    // the post-restore loop above). Runs and boxes are replayed here from PLACES.
-    for (const place of Object.values(PLACES)) {
-      for (const r of place.postRuns) this.postLine(r.x1, r.y1, r.x2, r.y2, r.spacing, r.species, undefined, r.protected)
-      for (const b of place.postBoxes) this.postBox(b.x1, b.y1, b.x2, b.y2, b.spacing, b.species, b.skip, b.protected)
-    }
-    for (const g of state.placedGates) {
-      this.setGateOrientation(g, this.isVerticalGate(g.x, g.y))
-    }
-    let gateChanged = true
-    while (gateChanged) {
-      gateChanged = false
-      for (const g of state.placedGates) {
-        if (g.vertical) continue
-        const hasVerticalNeighbor = state.placedGates.some(
-          n => n.vertical && n.x === g.x && Math.abs(n.y - g.y) === 10
-        )
-        if (hasVerticalNeighbor) {
-          this.setGateOrientation(g, true)
-          gateChanged = true
-        }
-      }
-    }
+    this.syncPosts()
 
-    // ---- CORRAL HOUSE ---- decorative, non-enterable.
     this.placeRoofedHouse(3790, 1480, 3)
-    // frontier houses in the corner (shared color seed so they match).
-    this.placeRoofedHouse(-52168, 1900, WORLD_STRUCTURES.house_roof.scale, state.worldSeed + 4001)
-    this.placeRoofedHouse(-52132, 1900, WORLD_STRUCTURES.house_roof.scale, state.worldSeed + 4001)
+    this.placeRoofedHouse(-52168, 1900, WORLD_STRUCTURES.house_roof.scale, seedFor(SEED_SALT.frontierHouses))
+    this.placeRoofedHouse(-52132, 1900, WORLD_STRUCTURES.house_roof.scale, seedFor(SEED_SALT.frontierHouses))
+
+    this.honseSprites = new Map()
+    this.honseShadows = new Map()
+    this.remotePlayers = new RemotePlayerViews(this, null, { scale: PLAYER_SCALE, depthDY: 0, shadow: PLAYER_SHADOW })
 
 
-
-    // ---- HONSES ---- spawn from state. Position + depth resync each frame.
-    this.honseSprites = state.honses.map(h => {
-      const spr = this.add.sprite(h.x, h.y, h.sprite).setScale(2).setDepth(h.y - 8)
-      if (h.tinted) spr.setTint(h.tint)
-      return spr
-    })
+    this.honseBells = new HonseBellView(this)
+    this.honseBodies = new Map()
+    this.honseBanditSprites = new Map()
+    this.honseLastPrint = new Map()
+    for (const h of state.honses.values()) this.createHonseView(h)
 
     const spawnWildlife = !state.wildlifeSpawned
     state.wildlifeSpawned = true
-    if (spawnWildlife) {
-      state.coyotes.push(createCoyote(-24650, 2300))
-      state.coyotes.push(createCoyote(PRESTON_JUNCTION_X, 7500))
+    this.coyotes.rehydrateSprites()
+    if (spawnWildlife && sharedState.enemiesEnabled()) {
+      this.coyotes.spawn(-24650, 2300)
+      this.coyotes.spawn(PRESTON_JUNCTION_X, 7500)
     }
-    this.coyoteSprites = state.coyotes.map(c =>
-      this.add.sprite(c.x, c.y, 'coyote').setScale(2).setDepth(c.y - 8)
-    )
-    this.carcassSprites = state.carcasses.map(k =>
-      this.add.sprite(k.x, k.y, 'coyote_dead').setScale(2).setDepth(k.y - 8)
-    )
-    // Dynamic Matter bodies for honses, driven by velocity each frame so the
-    // solver moves them — which lets strung ropes physically collide with and
-    // block them. inertia:Infinity locks rotation (top-down sprite shouldn't
-    // spin); frictionAir bleeds residual velocity; restitution adds slight bounce.
-    // (inertia is a valid matter-js option but missing from Phaser's TS type.)
-    this.honseBodies = state.honses.map(h => {
-      const t = HONSE_TUNING[h.species]
-      return this.matter.add.rectangle(h.x, h.y + t.bodyYOffset, t.bodyW, t.bodyH, { inertia: Infinity, frictionAir: 0.05, restitution: 0.6, collisionFilter: { category: CAT_HONSE, mask: 0xFFFFFFFF, group: 0 } } as any)
-    })
-
-
-
-
 
     if (spawnWildlife) {
       const bisonHerdId = state.nextHerdId++
       const bisonCx = -28000
       const bisonCy = 2300
+      const bisonRng = makeRng(seedFor(SEED_SALT.bisonSpawn))
       for (let i = 0; i < 5; i++) {
-        const angle = this.honseRng() * Math.PI * 2
-        const radius = 80 + this.honseRng() * 220
+        const angle = bisonRng() * Math.PI * 2
+        const radius = 80 + bisonRng() * 220
         this.spawnHonse(bisonCx + Math.cos(angle) * radius, bisonCy + Math.sin(angle) * radius, false, false, 'bison', bisonHerdId, i === 0)
       }
     }
 
-    // Player at world center on a fresh world, otherwise at the last saved
-    // position. state.playerX/Y = 0 means "not set" — use the spawn default.
-    const px = state.playerX || cx
-    const py = state.playerY || cy
-    this.player = this.add.sprite(px, py, 'player').setScale(PLAYER_SCALE).setDepth(py)
+    const loadedPlayer = getLocalPlayer()
+    if (!loadedPlayer.respawnX && !loadedPlayer.respawnY) {
+      loadedPlayer.respawnX = cx
+      loadedPlayer.respawnY = cy
+    }
+    loadedPlayer.name = getPlayerName() || DEFAULT_PLAYER_NAME
+    if (loadedPlayer.health === 0) {
+      loadedPlayer.health = loadedPlayer.maxHealth
+      loadedPlayer.playerX = loadedPlayer.respawnX
+      loadedPlayer.playerY = loadedPlayer.respawnY
+    }
+    const px = loadedPlayer.playerX || cx
+    const py = loadedPlayer.playerY || cy
+    this.player = this.add.sprite(px, py, playerTexture(loadedPlayer)).setScale(PLAYER_SCALE).setDepth(py)
+    this.wasInSafeZone = inSafeZone(px, py)
 
-    if (state.npcs.length === 0) {
-    }
-    for (const npc of state.npcs) {
-      this.npcSprites.push(this.add.sprite(npc.x, npc.y, npc.sprite ?? 'player').setScale(PLAYER_SCALE).setDepth(npc.y))
-    }
-    {
-      const baseX = -51134, baseY = 2039, spacing = 30, topY = 1480
-      for (let ty = baseY; ty >= topY; ty -= spacing) {
-        const t = this.add.sprite(baseX, ty, 'cavalry_trooper').setScale(PLAYER_SCALE).setDepth(ty)
-        t.setData('dir', 1)
-        this.troopers.push(t)
-        this.trooperShadows.push(
-          this.add.sprite(baseX, ty + 18, 'trooper_shadow').setOrigin(0.5, 0).setScale(PLAYER_SCALE).setDepth(ty - 1).setAlpha(0.22)
-        )
-      }
-    }
-    this.playerShadow = this.add.sprite(cx + 4, cy + 10, 'tree_shadow').setScale(1.5).setDepth(cy - 1).setAlpha(0.25)
-    // Floating "E" interact prompt — shadow + main letter, matching the hotbar
-    // stack-count style. Reused: repositioned above the nearest E-target each
-    // frame, hidden when there's nothing to interact with.
+    this.playerShadow = this.add.sprite(cx + PLAYER_SHADOW.dx, cy + PLAYER_SHADOW.dy, PLAYER_SHADOW.texture)
+      .setScale(PLAYER_SHADOW.scale)
+      .setDepth(cy + PLAYER_SHADOW.depthDY)
+      .setAlpha(PLAYER_SHADOW.alpha)
     {
       const E_SIZE = 14
       const shadow = this.add.bitmapText(1.5, 1.5, 'main', 'E', E_SIZE).setOrigin(0.5, 1)
@@ -1178,33 +822,10 @@ export class Overworld extends Phaser.Scene {
       this.ePrompt = this.add.container(0, 0, [shadow, main]).setDepth(100000).setVisible(false)
     }
 
-    this.rope = new RopeController(this, this.player)
-    this.rope.onRopeConsumed = () => {
-      // Remove one rope from inventory — search by type, not selected slot,
-      // since the rope may resolve after the player has scrolled away.
-      for (let i = 0; i < state.inventory.length; i++) {
-        const s = state.inventory[i]
-        if (s && s.type === 'rope') {
-          s.count -= 1
-          if (s.count <= 0) state.inventory[i] = null
-          this.registry.events.emit('inventory-changed')
-          break
-        }
-      }
-    }
-    // Track when the mounted honse's body touches a rope segment. While in
-    // contact, the mounted branch stops forcing her velocity so the solver's
-    // bounce off the rope can actually take effect (otherwise the per-frame
-    // setVelocity overwrites the bounce and she grinds through). Rope segments
-    // carry label 'rope-segment'; the honse is whichever body is in honseBodies.
+    this.rope = new RopeController(this, this.player, undefined, (id) => this.crates.body(id))
     const isRope = (b: MatterJS.BodyType) => b.label === 'rope-segment'
     const isMountedHonse = (b: MatterJS.BodyType) =>
-      state.mounted !== null && this.honseBodies[state.mounted] === b
-    // Capture the contact normal (pointing roughly from the honse into the
-    // rope) whenever the mounted honse is touching a rope segment. Stored as a
-    // unit-ish vector or null. The mounted branch reads this to cancel only the
-    // INTO-the-rope component of her input — so she bounces and can't push
-    // through, but can always steer back out (no getting stuck inside).
+      getLocalPlayer().mounted !== null && this.honseBodies.get(getLocalPlayer().mounted!) === b
     const capture = (pairs: any[]) => {
       for (const p of pairs) {
         const a = p.bodyA as MatterJS.BodyType
@@ -1212,15 +833,8 @@ export class Overworld extends Phaser.Scene {
         const aRope = isRope(a), bRope = isRope(b)
         const aHonse = isMountedHonse(a), bHonse = isMountedHonse(b)
         if ((aRope && bHonse) || (bRope && aHonse)) {
-          // Geometry, not the collision normal (whose sign is unreliable): the
-          // direction from the rope segment to the honse IS "away from rope".
-          // Store the segment's position; the mounted branch cancels only the
-          // velocity component pointing from honse toward this segment.
           const rope = aRope ? a : b
           this.honseRopeContactPoint = { x: rope.position.x, y: rope.position.y }
-          // Rope line endpoints stamped on the segment by the controller (strung
-          // ropes only). Lets the mounted branch cancel across the rope LINE, not
-          // just toward the segment. May be undefined if not yet stamped.
           const r = rope as any
           this.honseRopeLine = (r.ropeLineAx !== undefined)
             ? { ax: r.ropeLineAx, ay: r.ropeLineAy, bx: r.ropeLineBx, by: r.ropeLineBy }
@@ -1232,51 +846,17 @@ export class Overworld extends Phaser.Scene {
     }
     this.matter.world.on('collisionstart', (e: any) => capture(e.pairs))
     this.matter.world.on('collisionactive', (e: any) => capture(e.pairs))
-    // Static Matter bodies so rope segments and crates bounce off buildings.
-    // Posts get their own blockers at placement time (see tryPlacePost / restore loop).
     for (const o of this.obstacles) if (o.kind === 'building' || o.kind === 'solid_building') this.addBlocker(o)
 
-    // camera — viewport starts below the top bar, extends to bottom of canvas
     const cam = this.cameras.main
     cam.setViewport(0, 0, cam.width, cam.height)
     cam.startFollow(this.player)
     cam.setBounds(state.worldBounds.minX, state.worldBounds.minY, state.worldBounds.width, state.worldBounds.height)
     cam.setZoom(1.17)
 
-    this.safeZones = [{
-      x: WORLD_ORIGIN.minX,
-      y: WORLD_ORIGIN.minY,
-      w: WORLD_ORIGIN.width,
-      h: WORLD_ORIGIN.height,
-    }]
-    // initialize the key so the first real transition fires changedata (not setdata)
-    this.registry.set('inCombat', state.heartsRevealed)
-    this.registry.set('playerHealth', state.health)
-    this.registry.set('playerMaxHealth', state.maxHealth)
-
+    this.registry.set('inCombat', getLocalPlayer().heartsRevealed)
 
     this.applyPermanentGrows()
-
-    // West grass is a no-combat zone: the whole Fort Worth grass band (from the
-    // western edge east by GRASS_BAND_W, full height) is appended as a second
-    // safe zone now that the westward grow has finalized worldBounds.minX.
-    this.safeZones.push({
-      x: state.worldBounds.minX,
-      y: state.worldBounds.minY,
-      w: GRASS_BAND_W,
-      h: state.worldBounds.height,
-    })
-
-    // Chunked terrain renderer. Instantiated after the permanent grows so its
-    // chunk coords anchor to the final worldBounds. Reads the terrain grid that
-    // grove + band gen above already wrote; the first scan bakes spawn-area
-    // grass before frame one so there's no startup pop-in. startFollow won't
-    // move the camera until the next update tick, so center it on the player
-    // now to give the first scan the real spawn-area worldView.
-    this.cameras.main.centerOn(this.player.x, this.player.y)
-    this.chunkTerrain = new ChunkTerrain(this)
-    this.chunkTerrain.bakeVisible()
-
 
     {
       const T = TERRAIN_TILE
@@ -1284,7 +864,7 @@ export class Overworld extends Phaser.Scene {
       const WIDTH = GRASS_BAND_W
       const FADE = GRASS_BAND_FADE
       const eastX = wb.minX + WIDTH
-      const grassRng = makeRng(state.worldSeed + 5555)
+      const grassRng = makeRng(seedFor(SEED_SALT.grassBand))
       for (let y = wb.minY + T / 2; y < wb.minY + wb.height; y += T) {
         for (let x = wb.minX + T / 2; x < eastX; x += T) {
           const distFromEast = eastX - x
@@ -1295,9 +875,7 @@ export class Overworld extends Phaser.Scene {
       }
     }
 
-    // Westward trail — a pebble path snaking through the waypoints from the
-    // settled area to Fort Worth. Built after the grow so the strip exists.
-    const { decor: trailDecor, centerline: trailCenterline } = buildTrail(TRAIL_WAYPOINTS, state.worldSeed + 7777)
+    const { decor: trailDecor, centerline: trailCenterline } = buildTrail(TRAIL_WAYPOINTS, seedFor(SEED_SALT.trail))
     this.decorData.push(...trailDecor)
     this.cullDecor()
 
@@ -1327,46 +905,34 @@ export class Overworld extends Phaser.Scene {
       this.crossroadsSignSprites.push(this.add.sprite(sign.x, sign.y, 'crossroads_sign').setScale(2).setDepth(sign.y))
     }
 
-
-
-
-
-    // Trail-side sites: abandoned houses and settlements (towns). Each category
-    // is guaranteed at least 2 and varies up to 4, scattered along the whole
-    // trail. Towns avoid the houses' positions so everything stays spaced apart.
-    // Placed HERE — after the westward grow — so the terrain grid covers the
-    // trail and each site's grass/path writes actually land; and before the
-    // trail rock clusters below so those avoid the site buildings.
     {
-      // Towns are guaranteed features, so they're placed FIRST and houses fill
-      // in around them — otherwise houses can eat the spacing slots and a
-      // required town fails to place. Exactly one of each type per world (one
-      // north, one south); a larger town type will be added later.
       const southCount = 1
       const northCount = 1
-      const houseCount = 2 + Math.floor((((state.worldSeed >>> 0) % 1000) / 1000) * 3)          // 2–4
+      const loneHouseMin = 2
+      const loneHouseRange = 3
+      const houseCount = loneHouseMin + Math.floor(makeRng(seedFor(SEED_SALT.houseCount))() * loneHouseRange)
       const siteMinX = state.worldBounds.minX + GRASS_BAND_W + 1000
       const southTowns = scatterSites(
         TRAIL_WAYPOINTS,
-        state.worldSeed + 8210,
+        seedFor(SEED_SALT.southTowns),
         southCount,
         ['settlement_small'],
         [],
-        true, // required — relax spacing before dropping any
+        true,
         siteMinX,
       )
       const northTowns = scatterSites(
         TRAIL_WAYPOINTS,
-        state.worldSeed + 9120,
+        seedFor(SEED_SALT.northTowns),
         northCount,
         ['settlement_small_north'],
         southTowns.map(s => s.x),
-        true, // required
+        true,
         siteMinX,
       )
       const houses = scatterSites(
         TRAIL_WAYPOINTS,
-        state.worldSeed + 5150,
+        seedFor(SEED_SALT.loneHouses),
         houseCount,
         ['lone_house'],
         [...southTowns, ...northTowns].map(s => s.x),
@@ -1375,79 +941,48 @@ export class Overworld extends Phaser.Scene {
       )
       const caravan = scatterSites(
         TRAIL_WAYPOINTS,
-        state.worldSeed + 6660,
+        seedFor(SEED_SALT.caravan),
         1,
         ['downed_caravan'],
         [...southTowns, ...northTowns, ...houses].map(s => s.x),
         true,
         siteMinX,
       )
-      for (const site of southTowns) this.instantiateSite(site)
-      for (const site of northTowns) this.instantiateSite(site)
-      for (const site of houses) this.instantiateSite(site)
-      for (const site of caravan) this.instantiateSite(site)
+      for (const site of southTowns) this.instantiateSite(site, spawnWildlife)
+      for (const site of northTowns) this.instantiateSite(site, spawnWildlife)
+      for (const site of houses) this.instantiateSite(site, spawnWildlife)
+      for (const site of caravan) this.instantiateSite(site, spawnWildlife)
 
-      // authored lone house south of spawn — via site so it gets a seeded tint
-      // like every other house (can't exist untinted).
-      this.instantiateSite({ templateId: 'lone_house', x: 2100, y: 3400 })
+      this.instantiateSite({ templateId: 'lone_house', x: 2100, y: 3400, banditFree: true }, spawnWildlife)
     }
+    this.syncPosts()
 
-    // Preston Road — north-south branch off the trail. Same pebble treatment;
-    // its centerline joins the trail's for tree/rock clearance below.
-    const { decor: prestonDecor, centerline: prestonCenterline } = buildTrail(PRESTON_WAYPOINTS, state.worldSeed + 8888)
+    const { decor: prestonDecor, centerline: prestonCenterline } = buildTrail(PRESTON_WAYPOINTS, seedFor(SEED_SALT.preston))
     this.decorData.push(...prestonDecor)
     this.cullDecor()
     const roadCenterline = [...trailCenterline, ...prestonCenterline]
 
-    // Wear dirt into grass under the trails: any grass terrain cell within the
-    // trail's half-width of the centerline becomes PathDirt (sandy worn track).
     this.stampPathDirt(roadCenterline, 14)
 
     this.paintDirtRect(FORT_RECT.minX, FORT_RECT.minY, FORT_RECT.maxX, FORT_RECT.maxY)
-    this.paintDirtRect(-53900, 2720, -52340, 4178)
+    this.paintDirtRect(FORT_WEST_DIRT.minX, FORT_WEST_DIRT.minY, FORT_WEST_DIRT.maxX, FORT_WEST_DIRT.maxY)
     for (const place of Object.values(PLACES)) {
       for (const p of place.paths) this.paintDirtLine({ x: p.x1, y: p.y1 }, { x: p.x2, y: p.y2 }, p.width)
       for (const t of place.tilled ?? []) this.paintDirtRect(t.x1, t.y1, t.x2, t.y2, Terrain.TilledDirt)
     }
 
-    // Fort Worth decorative-but-functional world well (no plot square; walk up
-    // to draw water, same as the other standalone wells).
-    {
-      const wx = -50824, wy = 2337
-      this.add.sprite(wx, wy, 'well').setScale(3).setDepth(wy + 8)
-      state.worldWells.push({ x: wx, y: wy, water: 0, lastTickAt: state.gameTime })
+    for (const wl of state.worldWells) {
+      this.add.sprite(wl.x, wl.y, 'well').setScale(3).setDepth(wl.y + 8)
     }
+    this.syncGraves()
 
-    // ---- FORT WORTH BUSHES & ROCKS ---- hand-placed decor.
-    this.placeDecorFixed('bush', -51397, 2453)
-    this.placeDecorFixed('bush', -51412, 2476)
-    this.placeDecorFixed('bush', -51173, 2606)
-    this.placeDecorFixed('bush', -51162, 2630)
-    this.placeDecorFixed('bush', -51194, 2556)
-    this.placeDecorFixed('bush', -51079, 2596)
-    this.placeDecorFixed('bush', -50946, 2961)
-    this.placeDecorFixed('bush', -50942, 2972)
-    this.placeDecorFixed('bush', -50949, 2985)
-    this.placeDecorFixed('bush', -50962, 2986)
-    this.placeDecorFixed('bush', -50877, 2961)
-    this.placeDecorFixed('bush', -50885, 2972)
-    this.placeDecorFixed('bush', -50877, 2984)
-    this.placeDecorFixed('bush', -50863, 2986)
-    this.placeDecorFixed('bush', -50860, 2737)
-    this.placeDecorFixed('bush', -50876, 2720)
-    this.placeDecorFixed('rock_small', -50719, 2307)
-
-
-    // Heavier pebble wear right at the crossing — a dense seeded patch within a
-    // 15px radius of the junction so it reads as a well-trafficked intersection.
     {
-      let jk = (state.worldSeed + 5252) >>> 0
-      const jrand = () => { jk = (jk * 1664525 + 1013904223) >>> 0; return jk / 4294967296 }
+      const jrand = makeRng(seedFor(SEED_SALT.junction))
       const JUNCTION_R = 20
       const JUNCTION_PEBBLES = 24
       for (let i = 0; i < JUNCTION_PEBBLES; i++) {
         const a = jrand() * Math.PI * 2
-        const r = JUNCTION_R * (0.8 + jrand() * 0.2)   // ring: 80–100% of radius, hollow center
+        const r = JUNCTION_R * (0.8 + jrand() * 0.2)
         const px = Math.floor(PRESTON_JUNCTION_X + Math.cos(a) * r)
         const py = Math.floor(2301 + Math.sin(a) * r)
         this.decorData.push({ x: px, y: py, type: 'pebbles', scale: 2 })
@@ -1456,13 +991,14 @@ export class Overworld extends Phaser.Scene {
     }
 
     if (spawnWildlife) {
-      const herdSite = pickHerdSite(TRAIL_WAYPOINTS, state.worldSeed + 9191)
+      const herdSite = pickHerdSite(TRAIL_WAYPOINTS, seedFor(SEED_SALT.herd))
       const herdCx = herdSite.x
       const herdCy = herdSite.y
       const herdSpread = 250
+      const herdRng = makeRng(seedFor(SEED_SALT.herdSpawn))
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * Math.PI * 2
-        const r = herdSpread * (0.4 + this.honseRng() * 0.6)
+        const r = herdSpread * (0.4 + herdRng() * 0.6)
         this.spawnHonse(herdCx + Math.cos(a) * r, herdCy + Math.sin(a) * r)
       }
 
@@ -1478,94 +1014,30 @@ export class Overworld extends Phaser.Scene {
     for (const place of Object.values(PLACES)) {
       if (spawnWildlife) for (const h of place.honses) this.spawnHonse(h.x, h.y, h.tame, true)
       for (const t of place.trees) this.placeTree(t.x, t.y)
-      for (const tr of place.troopers) {
-        const spr = this.add.sprite(tr.x, tr.y, tr.sprite ?? 'cavalry_trooper').setScale(PLAYER_SCALE).setDepth(tr.y)
-        spr.setData('baseSprite', tr.sprite ?? 'cavalry_trooper')
-        let obstacle: { x: number; y: number; w: number; h: number; kind: ObstacleKind } | null = null
-        let body: MatterJS.BodyType | null = null
-        if (tr.sprite === 'cavalry_trooper_leaning') {
-          obstacle = { x: -51310 - 15, y: 1912 - 15, w: 30, h: 30, kind: 'solid_building' as ObstacleKind }
-          this.obstacles.push(obstacle)
-          body = this.addBlocker(obstacle)
-        }
-        spr.setData('dir', tr.faceLeft ? -1 : 1)
-        spr.setData('stationary', tr.stationary)
-        if (tr.faceLeft) spr.setFlipX(true)
-        this.troopers.push(spr)
-        const shadow = this.add.sprite(tr.x, tr.y + 18, 'trooper_shadow').setOrigin(0.5, 0).setScale(PLAYER_SCALE).setDepth(tr.y - 1).setAlpha(0.22)
-        this.trooperShadows.push(shadow)
-        if (tr.npcId) {
-          this.scriptedNpcs.set(tr.npcId, { sprite: spr, shadow, obstacle, body, spawnX: tr.x, spawnY: tr.y })
-        }
-        if (tr.dialogue || tr.graph) {
-          const exists = state.npcs.some(n => n.x === tr.x && n.y === tr.y)
-          if (!exists) {
-            state.npcs.push({
-              x: tr.x, y: tr.y, name: 'Trooper',
-              graph: tr.graph,
-              lines: tr.dialogue ? [{ text: tr.dialogue, speaker: 'Trooper' }] : [],
-            })
-          }
-        }
-      }
-      if (place.lieutenants) {
-        for (const lt of place.lieutenants) {
-          if (true) continue
-          const stateKey = `lieutenant:${lt.x},${lt.y}`
-          const sprite = this.add.sprite(lt.x, lt.y - 27, 'cavalry_trooper_mounted').setScale(PLAYER_SCALE).setDepth(lt.y)
-          const mount = this.add.sprite(lt.x, sprite.y + LT_MOUNT_OFFSET_Y, 'honse_palomino').setScale(PLAYER_SCALE).setDepth(lt.y - 1).setFlipX(true)
-          const shadow = this.add.sprite(lt.x, mount.y + LT_SHADOW_OFFSET_Y, 'blob_shadow').setOrigin(0.5, 0).setScale(PLAYER_SCALE).setDepth(lt.y - 2).setAlpha(0.22)
-          this.lieutenants.push({
-            sprite, mount, shadow,
-            homeX: lt.x, homeY: lt.y,
-            safeZoneIndex: lt.safeZoneIndex,
-            oneTime: lt.oneTime ?? false,
-            intercepted: !!(lt.oneTime && state.lieutenantInterceptedFW && stateKey === 'lieutenant:-51333,2279'),
-            patrol: lt.patrol ?? [],
-            patrolIndex: 0,
-            mode: 'patrol',
-            stateKey,
-          })
-        }
-      }
     }
 
-    for (let i = 0; i < state.honses.length; i++) {
-      const h = state.honses[i]
+    for (const h of state.honses.values()) {
       h.homeX = h.x
       h.homeY = h.y
-      h.modeUntil = state.gameTime + 500 + (i * 773) % 3000
+      h.modeUntil = state.gameTime + 500 + (h.id * 773) % 3000
       h.vx = 0
       h.vy = 0
     }
 
-
-
-    // Seeded rock clusters paced along the trail, flanking it at varied distances
-    // — concentrated near the route, some reaching into the wilds. Each center
-    // spawns a few heaps spread around it.
     {
       const rwb = state.worldBounds
       const rockBounds: GenRect = { x: rwb.minX, y: rwb.minY, w: rwb.width, h: rwb.height }
       const startAreaCenter = { x: cx, y: cy, radius: 2000 }
-      const centers = scatterTrailRockClusters(TRAIL_WAYPOINTS, rockBounds, state.worldSeed + 6464, [startAreaCenter])
-      let rk = (state.worldSeed + 6464) >>> 0
-      const rand = () => { rk = (rk * 1664525 + 1013904223) >>> 0; return rk / 4294967296 }
+      const centers = scatterTrailRockClusters(TRAIL_WAYPOINTS, rockBounds, seedFor(SEED_SALT.rockClusters), [startAreaCenter])
+      const rand = makeRng(seedFor(SEED_SALT.rockHeaps))
       const rockBlockers = this.getBlockers(40)
-      // Story bandit anchor: as rocks are placed, find the first (easternmost) rock
-      // within 100px of the trail in its eastern half. Prefer one NORTH of the trail
-      // (best visibility — he hides on its far/north face); fall back to a SOUTH rock
-      // (hides on its far/south face). Deterministic rule, seed-varied position.
       const trailStartX = TRAIL_WAYPOINTS[0].x
       const trailEndX = TRAIL_WAYPOINTS[TRAIL_WAYPOINTS.length - 1].x
-      const trailMidX = (trailStartX + trailEndX) / 2   // eastern half is X >= this
+      const trailMidX = (trailStartX + trailEndX) / 2
       const BANDIT_ROCK_TRAIL_DIST = 100
-      const BANDIT_HIDE_OFFSET = 20   // px from rock center to the bandit, far side from trail
-      // Guarantee rock clusters hug the trail so it's never barren and the bandit
-      // always has an anchor: 2 in the eastern half, 1 in the western. These are
-      // prepended to the natural scatter and flow through the same heap/formation
-      // code, so they look identical — any extra natural clusters still spawn too.
-      const FORCED_OFFSET = 70   // px the forced center sits off the trail centerline
+      const BANDIT_HIDE_OFFSET = 20
+      const BANDIT_HIDE_DX = 15
+      const FORCED_OFFSET = 70
       const forcedAtX = (fx: number, north: boolean) => {
         const ty = trailYAtX(TRAIL_WAYPOINTS, fx)
         return { x: Math.floor(fx), y: Math.floor(ty + (north ? -FORCED_OFFSET : FORCED_OFFSET)) }
@@ -1573,9 +1045,9 @@ export class Overworld extends Phaser.Scene {
       const eastSpan = trailStartX - trailMidX
       const westSpan = trailMidX - trailEndX
       const forcedCenters = [
-        forcedAtX(trailMidX + eastSpan * 0.66, true),                 // eastern, NORTH → bandit anchor
-        forcedAtX(trailMidX + eastSpan * 0.33, rand() < 0.5),         // eastern, either side
-        forcedAtX(trailEndX + westSpan * 0.5, rand() < 0.5),          // western, either side
+        forcedAtX(trailMidX + eastSpan * 0.66, true),
+        forcedAtX(trailMidX + eastSpan * 0.33, rand() < 0.5),
+        forcedAtX(trailEndX + westSpan * 0.5, rand() < 0.5),
       ]
       centers.unshift(...forcedCenters)
       let northRock: { x: number; y: number } | null = null
@@ -1599,26 +1071,17 @@ export class Overworld extends Phaser.Scene {
             if (dx * dx + dy * dy < minSq) { blocked = true; break }
           }
           if (blocked) continue
-          // reject near any physical obstacle or honse
           for (const b of rockBlockers) {
             const dx = hx - b.x
             const dy = hy - b.y
             if (dx * dx + dy * dy < b.radius * b.radius) { blocked = true; break }
           }
           if (blocked) continue
-          // reject inside any plot footprint (plots aren't obstacles until built)
-          for (const v of this.plotViews) {
-            if (Math.abs(hx - v.x) < PLOT_SIZE / 2 && Math.abs(hy - v.y) < PLOT_SIZE / 2) { blocked = true; break }
-          }
-          if (blocked) continue
+          if (this.insidePlotFootprint(hx, hy)) continue
           if (pointToPolylineDist(hx, hy, roadCenterline) < 45) continue
-          if (hx >= -51250 && hx <= -49780 && hy >= 1320 && hy <= 2100) continue
-          if (hx >= FORT_NO_BUILD.minX && hx <= FORT_NO_BUILD.maxX && hy >= FORT_NO_BUILD.minY && hy <= FORT_NO_BUILD.maxY) continue
-          if (hx >= -53900 && hx <= -52340 && hy >= 2720 && hy <= 4178) continue
+          if (inRect(hx, hy, FORT_EAST_NO_SCATTER) || inRect(hx, hy, FORT_NO_BUILD) || inRect(hx, hy, FORT_WEST_DIRT)) continue
           placed.push({ x: hx, y: hy })
           this.spawnRockFormation(hx, hy)
-          // Story-bandit candidacy: eastern half, within 100px of the trail. Keep the
-          // easternmost (highest X) on each side of the trail.
           if (hx >= trailMidX && pointToPolylineDist(hx, hy, roadCenterline) <= BANDIT_ROCK_TRAIL_DIST) {
             const trailY = trailYAtX(TRAIL_WAYPOINTS, hx)
             if (hy < trailY) {
@@ -1629,30 +1092,22 @@ export class Overworld extends Phaser.Scene {
           }
         }
       }
-      // Place the story bandit behind his rock: prefer the north-of-trail rock
-      // (hide on its north face), else the south rock (hide on its south face).
-      // Same encounter every world; only the position varies with the seed.
       const bRock = northRock ?? southRock
-      if (bRock) {
+      if (bRock && !state.storyBanditSpawned && sharedState.enemiesEnabled()) {
         const trailY = trailYAtX(TRAIL_WAYPOINTS, bRock.x)
         const by = bRock.y < trailY ? bRock.y - BANDIT_HIDE_OFFSET : bRock.y + BANDIT_HIDE_OFFSET
-        // nudge right 15px — the rock's visual center sits left of its anchor x
-        this.bandits.spawnBandit(bRock.x + 15, by)
+        this.bandits.spawnBandit(bRock.x + BANDIT_HIDE_DX, by)
+        state.storyBanditSpawned = true
       }
     }
 
-    // ---- WILD TREES ---- scattered across the whole world, concentrated near
-    // the westward trail. gen.scatterTrailTrees returns seeded candidate
-    // positions weighted toward the trail; here we reject any that land on a
-    // live obstacle (rocks, buildings, posts, crates, honses), inside a plot
-    // footprint, or on the player spawn. placeTree handles stage from terrain.
     {
       const wb = state.worldBounds
       const treeBounds: GenRect = { x: wb.minX, y: wb.minY, w: wb.width, h: wb.height }
-      const TREE_TRAIL_CLEARANCE = 25   // px kept clear of the path
-      const TREE_MIN_SPACING = 90       // px between trees
+      const TREE_TRAIL_CLEARANCE = 25
+      const TREE_MIN_SPACING = 90
       const candidates = scatterTrailTrees(
-        roadCenterline, treeBounds, state.worldSeed + 4242,
+        roadCenterline, treeBounds, seedFor(SEED_SALT.trailTrees),
         TREE_TRAIL_CLEARANCE, TREE_MIN_SPACING,
       )
       const blockers = this.getWorldGenBlockers(40)
@@ -1664,188 +1119,35 @@ export class Overworld extends Phaser.Scene {
           if (dx * dx + dy * dy < b.radius * b.radius) { blocked = true; break }
         }
         if (blocked) continue
-        // reject inside any plot footprint (plots aren't obstacles until built)
-        for (const v of this.plotViews) {
-          if (Math.abs(c.x - v.x) < PLOT_SIZE / 2 && Math.abs(c.y - v.y) < PLOT_SIZE / 2) { blocked = true; break }
-        }
-        if (blocked) continue
+        if (this.insidePlotFootprint(c.x, c.y)) continue
         const pdx = c.x - (wb.minX + wb.width / 2)
         const pdy = c.y - (wb.minY + wb.height / 2)
         if (pdx * pdx + pdy * pdy < 40 * 40) continue
-        // only on grass — keeps wild trees off dirt paths, fort interiors, sand
         if (state.terrainAt(c.x, c.y) !== Terrain.Grass) continue
         this.placeTree(c.x, c.y)
       }
     }
 
-    // ---- FORT WORTH GRASS TREES ---- cottonwoods scattered across the western
-    // grass band. Each candidate point places a tree with probability driven by
-    // a seeded value-noise field, so trees cluster where the noise is high and
-    // thin out where it's low — random positions, uneven natural gaps, no fixed
-    // spacing. Only an overlap guard keeps trunks off each other. Trees take on
-    // grass only, so the east-edge fade thins them for free.
+    this.scatterByNoise({
+      ...GRASS_TREE_SCATTER,
+      seed: seedFor(SEED_SALT.treeField),
+      road: roadCenterline,
+    }, (x, y) => this.placeTree(x, y))
+
     {
-      const wb = state.worldBounds
-      const eastX = wb.minX + GRASS_BAND_W
-      const CELL = 280                 // base noise cell — larger = broader clusters
-      const NOISE_FLOOR = 0.38         // noise below this places nothing (open plains)
-      const MAX_PROB = 0.02            // place chance where noise is at its peak
-      const OVERLAP = 30               // min px between trunks
-      const STEP = 18                  // candidate grid resolution
-
-      const TREE_SEED = (state.worldSeed + 9191) >>> 0
-      const rng = makeRng(TREE_SEED)
-      const cellVal = (cx: number, cy: number) => {
-        let h = (Math.imul(cx | 0, 374761393) ^ Math.imul(cy | 0, 668265263) ^ TREE_SEED) >>> 0
-        h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0
-        return (h >>> 0) / 4294967296
-      }
-      // One octave of value noise at a given cell size.
-      const sample = (x: number, y: number, cell: number) => {
-        const fx = x / cell, fy = y / cell
-        const x0 = Math.floor(fx), y0 = Math.floor(fy)
-        const sx = fx - x0, sy = fy - y0
-        const n00 = cellVal(x0, y0), n10 = cellVal(x0 + 1, y0)
-        const n01 = cellVal(x0, y0 + 1), n11 = cellVal(x0 + 1, y0 + 1)
-        const ix0 = n00 + (n10 - n00) * sx
-        const ix1 = n01 + (n11 - n01) * sx
-        return ix0 + (ix1 - ix0) * sy
-      }
-      const noiseAt = (x: number, y: number) =>
-        sample(x, y, CELL) * 0.57
-        + sample(x + 9133, y + 4271, CELL / 2) * 0.29
-        + sample(x + 1777, y + 8923, CELL / 4) * 0.14
-
-      const overlapSq = OVERLAP * OVERLAP
-      const blockers = this.getWorldGenBlockers(40)
-      const placed: { x: number; y: number }[] = []
-
-      for (let gy = wb.minY + STEP / 2; gy < wb.minY + wb.height; gy += STEP) {
-        for (let gx = wb.minX + STEP / 2; gx < eastX; gx += STEP) {
-          const x = gx + (rng() - 0.5) * STEP
-          const y = gy + (rng() - 0.5) * STEP
-          // Noise → place probability. Below the floor, never; above it, scale
-          // up to MAX_PROB at peak noise.
-          const n = noiseAt(x, y)
-          if (n < NOISE_FLOOR) continue
-          const prob = ((n - NOISE_FLOOR) / (1 - NOISE_FLOOR)) * MAX_PROB
-          if (rng() > prob) continue
-          if (state.terrainAt(x, y) !== Terrain.Grass) continue
-          if (pointToPolylineDist(x, y, roadCenterline) < 25) continue
-          if (x >= FORT_EAST_NO_SCATTER.minX && x <= FORT_EAST_NO_SCATTER.maxX && y >= FORT_EAST_NO_SCATTER.minY && y <= FORT_EAST_NO_SCATTER.maxY) continue
-          if (x >= FORT_NO_BUILD.minX && x <= FORT_NO_BUILD.maxX && y >= FORT_NO_BUILD.minY && y <= FORT_NO_BUILD.maxY) continue
-          let blocked = false
-          for (const p of placed) {
-            const dx = x - p.x, dy = y - p.y
-            if (dx * dx + dy * dy < overlapSq) { blocked = true; break }
-          }
-          if (blocked) continue
-          for (const b of blockers) {
-            const dx = x - b.x, dy = y - b.y
-            if (dx * dx + dy * dy < b.radius * b.radius) { blocked = true; break }
-          }
-          if (blocked) continue
-          for (const v of this.plotViews) {
-            if (Math.abs(x - v.x) < PLOT_SIZE / 2 && Math.abs(y - v.y) < PLOT_SIZE / 2) { blocked = true; break }
-          }
-          if (blocked) continue
-          placed.push({ x, y })
-          this.placeTree(x, y)
-        }
-      }
-    }
-
-    // ---- FORT WORTH GRASS BUSHES ---- a separate, sparser scatter pass over the
-    // same western grass band, using the same seeded value-noise algorithm as the
-    // trees but with its own seed so bushes form an independent layer (not just
-    // the gaps between trees). Bushes are visual-only (no collision) and ride the
-    // same camera-cull lifecycle as trees. Shares the trees' grass-only guard and
-    // exclusion zones.
-    {
-      const wb = state.worldBounds
-      const eastX = wb.minX + GRASS_BAND_W
-      const CELL = 280
-      const NOISE_FLOOR = 0.42         // higher than trees → fewer, tighter patches
-      const MAX_PROB = 0.012           // lower than trees → sparser
-      const OVERLAP = 20               // bushes are smaller than trees
-      const STEP = 18
-
-      const BUSH_SEED = (state.worldSeed + 5333) >>> 0
-      const rng = makeRng(BUSH_SEED)
-      // Rock-formation anchors (rockContainers keys are "x,y"). Bushes keep clear
-      // of these; a formation spreads wider than its per-rock blocker radius.
-      const ROCK_CLEARANCE = 80
-      const rockClearSq = ROCK_CLEARANCE * ROCK_CLEARANCE
+      const rockClearSq = GRASS_BUSH_ROCK_CLEARANCE * GRASS_BUSH_ROCK_CLEARANCE
       const rockPositions = [...this.rockContainers.keys()].map(k => {
         const [rx, ry] = k.split(',').map(Number)
         return { x: rx, y: ry }
       })
-      const cellVal = (cx: number, cy: number) => {
-        let h = (Math.imul(cx | 0, 374761393) ^ Math.imul(cy | 0, 668265263) ^ BUSH_SEED) >>> 0
-        h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0
-        return (h >>> 0) / 4294967296
-      }
-      const sample = (x: number, y: number, cell: number) => {
-        const fx = x / cell, fy = y / cell
-        const x0 = Math.floor(fx), y0 = Math.floor(fy)
-        const sx = fx - x0, sy = fy - y0
-        const n00 = cellVal(x0, y0), n10 = cellVal(x0 + 1, y0)
-        const n01 = cellVal(x0, y0 + 1), n11 = cellVal(x0 + 1, y0 + 1)
-        const ix0 = n00 + (n10 - n00) * sx
-        const ix1 = n01 + (n11 - n01) * sx
-        return ix0 + (ix1 - ix0) * sy
-      }
-      const noiseAt = (x: number, y: number) =>
-        sample(x, y, CELL) * 0.57
-        + sample(x + 9133, y + 4271, CELL / 2) * 0.29
-        + sample(x + 1777, y + 8923, CELL / 4) * 0.14
-
-      const overlapSq = OVERLAP * OVERLAP
-      const blockers = this.getWorldGenBlockers(40)
-      const placed: { x: number; y: number }[] = []
-
-      for (let gy = wb.minY + STEP / 2; gy < wb.minY + wb.height; gy += STEP) {
-        for (let gx = wb.minX + STEP / 2; gx < eastX; gx += STEP) {
-          const x = gx + (rng() - 0.5) * STEP
-          const y = gy + (rng() - 0.5) * STEP
-          const n = noiseAt(x, y)
-          if (n < NOISE_FLOOR) continue
-          const prob = ((n - NOISE_FLOOR) / (1 - NOISE_FLOOR)) * MAX_PROB
-          if (rng() > prob) continue
-          if (state.terrainAt(x, y) !== Terrain.Grass) continue
-          if (pointToPolylineDist(x, y, roadCenterline) < 25) continue
-          if (x >= FORT_EAST_NO_SCATTER.minX && x <= FORT_EAST_NO_SCATTER.maxX && y >= FORT_EAST_NO_SCATTER.minY && y <= FORT_EAST_NO_SCATTER.maxY) continue
-          if (x >= FORT_NO_BUILD.minX && x <= FORT_NO_BUILD.maxX && y >= FORT_NO_BUILD.minY && y <= FORT_NO_BUILD.maxY) continue
-          let blocked = false
-          for (const p of placed) {
-            const dx = x - p.x, dy = y - p.y
-            if (dx * dx + dy * dy < overlapSq) { blocked = true; break }
-          }
-          if (blocked) continue
-          for (const b of blockers) {
-            const dx = x - b.x, dy = y - b.y
-            if (dx * dx + dy * dy < b.radius * b.radius) { blocked = true; break }
-          }
-          if (blocked) continue
-          for (const v of this.plotViews) {
-            if (Math.abs(x - v.x) < PLOT_SIZE / 2 && Math.abs(y - v.y) < PLOT_SIZE / 2) { blocked = true; break }
-          }
-          if (blocked) continue
-          for (const r of rockPositions) {
-            const ddx = x - r.x, ddy = y - r.y
-            if (ddx * ddx + ddy * ddy < rockClearSq) { blocked = true; break }
-          }
-          if (blocked) continue
-          placed.push({ x, y })
-          this.placeBush(x, y)
-        }
-      }
+      this.scatterByNoise({
+        ...GRASS_BUSH_SCATTER,
+        seed: seedFor(SEED_SALT.bushField),
+        road: roadCenterline,
+        accept: (x, y) => !rockPositions.some(r => (x - r.x) * (x - r.x) + (y - r.y) * (y - r.y) < rockClearSq),
+      }, (x, y) => this.placeBush(x, y))
     }
 
-
-    // Under RESIZE scale mode the canvas matches the window, so cam.width/height
-    // change whenever the window does. Re-set the viewport to the new size,
-    // keeping the top-bar offset. Bounds/follow/zoom persist across this.
     const onResize = (gameSize: Phaser.Structs.Size) => {
       cam.setViewport(0, 0, gameSize.width, gameSize.height)
     }
@@ -1854,54 +1156,94 @@ export class Overworld extends Phaser.Scene {
     this.events.once('shutdown', detachResize)
     this.events.once('destroy', detachResize)
 
-    // Instantiate the trees near spawn now; the rest stream in via cullTrees in
-    // update() as the camera moves. The camera is following the player (world
-    // center), so worldView is valid here.
-    this.cullTrees()
-    this.cullBushes()
-
+    cam.centerOn(this.player.x, this.player.y)
+    cam.preRender()
+    this.chunkTerrain = new ChunkTerrain(this)
+    sharedState.takeTileChanges()
+    this.chunkTerrain.bakeVisible()
+    this.cullWorld()
 
     const ow = this
+    setWorldQuery({ obstacles: () => ow.obstacles })
+    this.events.once('shutdown', () => setWorldQuery(null))
     this.worldCtx = {
       playerX: () => ow.player.x,
       playerY: () => ow.player.y,
       canDestroyCrate: (wx, wy) => ow.canDestroyCrate(wx, wy),
+      canDestroyDecor: (wx, wy) => ow.canDestroyDecor(wx, wy),
       canDestroyPost: (wx, wy) => ow.canDestroyPost(wx, wy),
-      canDestroyGate: (wx, wy) => ow.canDestroyGate(wx, wy),
+      canDestroyGate: (wx, wy) => findGateAt(getLocalPlayer(), wx, wy) >= 0,
       canDestroyPlot: (wx, wy) => ow.canDestroyPlot(wx, wy),
       canDestroyPipe: (wx, wy) => ow.canDestroyPipe(wx, wy),
       canDestroyWood: (wx, wy) => ow.canDestroyWood(wx, wy),
+      canDestroyTrough: (wx, wy) => {
+        const dx = wx - ow.player.x
+        const dy = wy - ow.player.y
+        return dx * dx + dy * dy <= TOOL_RANGE * TOOL_RANGE && findTroughIndex(wx, wy) >= 0
+      },
       canChopTree: (wx, wy) => ow.canChopTree(wx, wy),
       canMineRock: (wx, wy) => ow.canMineRock(wx, wy),
       canMount: () => ow.canMount(),
       canDismount: (wx, wy) => ow.canDismount(wx, wy),
       canOpenCrate: (wx, wy) => ow.canOpenCrate(wx, wy),
-      canTalkToNpc: (wx, wy) => ow.canTalkToNpc(wx, wy),
-      canToggleGate: (wx, wy) => ow.canToggleGate(wx, wy),
-      findPlantableDirtSpot: (wx, wy) => !!ow.findPlantableDirtSpot(wx, wy),
-      isNearTiedRope: (wx, wy) => ow.rope.isNearTiedRope(wx, wy, ow.player.x, ow.player.y, TOOL_RANGE),
-      isRopeAttached: () => ow.rope.isAttached(),
+      canTalkToNpc: (wx, wy) => ow.npcs.talkableAt(wx, wy),
+      canToggleGate: (wx, wy) => findGateAt(getLocalPlayer(), wx, wy) >= 0,
+      findPlantableDirtSpot: (wx, wy) => findDirtSpot(wx, wy) !== null,
+      isNearTiedRope: (wx, wy) => isNearTiedRope(null, wx, wy, ow.player.x, ow.player.y, TOOL_RANGE),
+      isRopeAttached: () => isRopeAttached(LOCAL_PEER_ID, null),
       crateReach: () => CRATE_RANGE,
-      get gunAmmo() { return ow.gun.gunAmmo },
-      set gunAmmo(v) { ow.gun.gunAmmo = v },
-      get lastFireAt() { return ow.gun.lastFireAt },
-      set lastFireAt(v) { ow.gun.lastFireAt = v },
-      get gunFullReloadUntil() { return ow.gun.gunFullReloadUntil },
-      set gunFullReloadUntil(v) { ow.gun.gunFullReloadUntil = v },
-      get lastGunSlot() { return ow.gun.lastGunSlot },
-      set lastGunSlot(v) { ow.gun.lastGunSlot = v },
+      placePreviewScale: OVERWORLD_CONTAINER_SCALE_MULT,
+      gunReticle: () => gunReticle(getLocalPlayer()),
+
       get horseGear() { return ow.horseGear },
       set horseGear(v) { ow.horseGear = v },
     }
+    this.clickHandlers = {
+      untieRope: (wx, wy) => submitIntent({ kind: 'untie-rope', x: wx, y: wy }),
 
-    // launch the UI scene on top. Skipped when Overworld is running as a
-    // menu-preview background (no HUD over the main menu). MenuScene flips
-    // the flag off and launches UI when the player actually enters the game.
-    if (!(state as unknown as Record<string, unknown>).menuPreview) {
+      eatFromSlot: () => ow.eatSelectedFood(),
+      fireBullet: (tx, ty) => submitIntent({ kind: 'fire', tx, ty }),
+      throwRope: (tx, ty) => submitIntent({ kind: 'throw-rope', tx, ty }),
+      tryDestroyCrate: (wx, wy) => submitIntent({ kind: 'destroy-crate', x: wx, y: wy }),
+      tryDestroyDecor: (wx, wy) => submitIntent({ kind: 'destroy-decor', x: wx, y: wy }),
+      tryDestroyPost: (wx, wy) => submitIntent({ kind: 'destroy-post', x: wx, y: wy }),
+      tryDestroyGate: (wx, wy) => submitIntent({ kind: 'destroy-gate', x: wx, y: wy }),
+      tryDestroyPlot: (wx, wy) => submitIntent({ kind: 'destroy-plot', x: wx, y: wy }),
+      tryDestroyPipe: (wx, wy) => submitIntent({ kind: 'destroy-pipe', x: wx, y: wy }),
+      tryDestroyWood: (wx, wy) => submitIntent({ kind: 'pickup-floor', x: wx, y: wy }),
+      tryDestroyTrough: (wx, wy) => submitIntent({ kind: 'destroy-trough', x: wx, y: wy }),
+      tryChop: (wx, wy) => submitIntent({ kind: 'chop', x: wx, y: wy }),
+      tryMine: (wx, wy) => submitIntent({ kind: 'mine', x: wx, y: wy }),
+      tryDig: (wx, wy) => submitIntent({ kind: 'dig', x: wx, y: wy }),
+      tryAxeEnemy: (wx, wy) => submitIntent({ kind: 'melee', x: wx, y: wy }),
+      tryPlaceCrate: (wx, wy) => submitIntent({ kind: 'place-crate', x: wx, y: wy }),
+      tryPlaceDecor: (wx, wy) => submitIntent({ kind: 'place-decor', x: wx, y: wy }),
+      tryOpenCrate: (id) => ow.tryOpenCrate(id),
+      tryToggleGate: (wx, wy) => submitIntent({ kind: 'toggle-gate', x: wx, y: wy }),
+      tryPlantSapling: (wx, wy) => submitIntent({ kind: 'plant-sapling', x: wx, y: wy }),
+      tryPlaceDeed: (wx, wy) => submitIntent({ kind: 'place-deed', x: wx, y: wy }),
+      tryToolGeneric: (wx, wy) => ow.tryMalletClick(wx, wy),
+      startPostDrag: (wx, wy) => ow.startPostDrag(wx, wy),
+      tryPlacePlank: (wx, wy) => submitIntent({ kind: 'place-floor', x: wx, y: wy }),
+      startTroughDrag: (wx, wy, kind) => ow.startTroughDrag(wx, wy, kind),
+      startGateDrag: (wx, wy) => ow.startGateDrag(wx, wy),
+      cycleHorseGear: () => {
+        if (getLocalPlayer().mounted === null) return false
+        ow.horseGear = (ow.horseGear + 1) % HORSE_GEAR_SPEEDS.length
+        return true
+      },
+      tryMount: (id) => {
+        if (!getLocalPlayer().carriedBandit) return submitIntent({ kind: 'mount' })
+        ow.openCarryHonseMenu(id)
+        return true
+      },
+      tryDismount: () => submitIntent({ kind: 'dismount' }),
+    }
+
+    if (!localState.menuPreview) {
       this.scene.launch('UI')
     }
 
-    // input
     const kb = this.input.keyboard!
     this.wasd = kb.addKeys('W,A,S,D') as any
     this.arrows = kb.createCursorKeys()
@@ -1910,53 +1252,45 @@ export class Overworld extends Phaser.Scene {
     this.devToggleTroughFillKey = kb.addKey(Phaser.Input.Keyboard.KeyCodes.F2)
 
     kb.on('keydown-SHIFT', () => {
-      const sel = state.inventory[state.selectedInventorySlot]
+      const self = getLocalPlayer()
+      const sel = self.inventory[self.selectedInventorySlot]
       if (!sel || (sel.type !== 'post' && sel.type !== 'cedar_post' && sel.type !== 'iron_post' && sel.type !== 'wood_wall')) return
       this.postDragDiagonal = !this.postDragDiagonal
     })
 
-    // Mallet mode cycle: Q toggles between path-dirt and tilled-dirt. Only
-    // fires when the mallet is the selected hotbar item, so Q stays free for
-    // other uses when other tools are held.
-    kb.on('keydown-Q', () => {
-      if (state.inventory[state.selectedInventorySlot]?.type !== 'mallet') return
-      this.malletMode = this.malletMode === Terrain.PathDirt ? Terrain.TilledDirt : Terrain.PathDirt
-      console.log(`[mallet] mode -> ${this.malletModeName()}`)
+    kb.on(`keydown-${MALLET_CYCLE_KEY}`, () => {
+      const self = getLocalPlayer()
+      if (self.inventory[self.selectedInventorySlot]?.type !== 'mallet') return
+      this.malletMode = MALLET_MODES[(this.malletModeIndex() + 1) % MALLET_MODES.length].terrain
+      console.log(`[mallet] mode -> ${malletModeName(this.malletMode)}`)
     })
 
-    // listen for buy events coming back from the UI build menu
-    this.registry.events.on('buy-building', (plotIndex: number, type: BuiltType) => {
-      this.tryBuyAtPlot(plotIndex, type)
+    kb.on(`keydown-${MALLET_WIDTH_KEY}`, () => {
+      const self = getLocalPlayer()
+      if (self.inventory[self.selectedInventorySlot]?.type !== 'mallet') return
+      if (this.malletMode !== Terrain.Water) return
+      this.malletRiverWidth = nextRiverWidth(this.malletRiverWidth)
+      console.log(`[mallet] river width -> ${this.malletRiverWidth}`)
     })
 
-    // Every interior-enter path (plot, well, world structure) emits this, so it
-    // is the one place to freeze the world for the player's absence. Enemies read
-    // state.playerInWorld and stop acting until the matching exit event.
+    this.registry.events.on('buy-building', (plotId: EntityId, type: BuiltType) => {
+      this.tryBuyAtPlot(plotId, type)
+    })
+
     this.registry.events.on('interior-entered', () => {
-      state.playerInWorld = false
+      getLocalPlayer().playerInWorld = false
     })
 
     this.registry.events.on('interact-menu-dismissed', () => {
       this.interactMenuTarget = null
     })
 
-    // when returning from Interior, put the player back exactly where they were
-    // standing when they entered (saved in enterInterior).
     this.registry.events.on('interior-exited', () => {
       this.cameras.main.setVisible(true)
       this.inPopup = false
-      state.playerInWorld = true
+      getLocalPlayer().playerInWorld = true
       this.player.setVisible(true)
       this.playerShadow.setVisible(true)
-      if (state.carriedBandit && !this.carriedBanditSprite) {
-        this.carriedBanditSprite = this.add.sprite(this.player.x, this.player.y - 16, 'player').setScale(PLAYER_SCALE).setDepth(this.player.depth + 1)
-        this.carriedManacleSprite = outlineIcon(this.add.sprite(this.player.x, this.player.y - 16 + BANDIT_MANACLE_ICON_DY, 'item_manacles').setScale(1).setDepth(this.player.depth + 2), COLORS.worldBg)
-      }
-      // A workshop may have been upgraded inside; refresh its exterior sprite
-      // so a level-2 workshop shows the upgraded building.
-      this.refreshPlotBuildingSprites()
-      // Consume the E press that closed the interior so this same keypress
-      // can't bleed into update()'s E poll and immediately mount/open a crate.
       Phaser.Input.Keyboard.JustDown(this.eKey)
       if (this.preInteriorPos) {
         if (this.exitForceDir && this.preInteriorBuildingPos) {
@@ -1986,14 +1320,12 @@ export class Overworld extends Phaser.Scene {
           this.player.x = this.preInteriorPos.x + dx * 5
           this.player.y = this.preInteriorPos.y + dy * 5
         }
-        this.player.setDepth(this.player.y - 8)
+        this.player.setDepth(this.player.y + PLAYER_DEPTH_DY)
         this.preInteriorPos = null
         this.preInteriorBuildingPos = null
         this.preInteriorExitPos = null
         this.exitForceDir = null
       }
-      // ignore door detection until the player moves out of the current
-      // door zone, so we don't immediately re-enter the building we just left.
       this.doorCheckBlocked = true
     })
   }
@@ -2002,28 +1334,32 @@ export class Overworld extends Phaser.Scene {
   private preInteriorBuildingPos: { x: number; y: number } | null = null
   private preInteriorExitPos: { x: number; y: number } | null = null
   private exitForceDir: 'south' | 'left' | 'right' | null = null
-  private safeZones: GenRect[] = []
-  private inCombat = false
-  // true after exiting an interior; cleared once the player walks out of any door zone.
+
   private doorCheckBlocked = false
 
-  private createPlotAt(x: number, y: number, preBuilt?: BuiltType): number {
-    return createPlot(this, x, y, this.plotViews, {
-      onPipeClick: (wx, wy) => this.handlePipeClick(wx, wy),
-      onDestroyPlot: (wx, wy) => this.tryDestroyPlot(wx, wy),
-    }, preBuilt)
+  private plotView(id: EntityId): PlotView {
+    const view = this.plotViews.get(id)
+    if (!view) throw new Error(`No view for plot ${id}`)
+    return view
   }
 
-  private enterPlotInterior(plotIndex: number, type: BuiltType) {
+  private insidePlotFootprint(x: number, y: number): boolean {
+    for (const v of this.plotViews.values()) {
+      if (Math.abs(x - v.x) < PLOT_SIZE / 2 && Math.abs(y - v.y) < PLOT_SIZE / 2) return true
+    }
+    return false
+  }
+
+  private enterPlotInterior(plotId: EntityId, type: BuiltType) {
     this.preInteriorPos = { x: this.player.x, y: this.player.y }
-    const view = this.plotViews[plotIndex]
+    const view = this.plotView(plotId)
     this.preInteriorBuildingPos = { x: view.x, y: view.y }
     this.inPopup = true
     this.doorCheckBlocked = true
     this.player.setVisible(false)
     this.playerShadow.setVisible(false)
     this.registry.events.emit('interior-entered')
-    this.scene.run('Interior', { source: 'plot', buildingType: type, plotIndex })
+    this.scene.run('Interior', { source: 'plot', buildingType: type, plotId })
     this.scene.bringToTop('Interior')
     this.scene.bringToTop('UI')
   }
@@ -2053,41 +1389,68 @@ export class Overworld extends Phaser.Scene {
       : null
     this.cameras.main.setVisible(false)
     this.registry.events.emit('interior-entered')
-    // Pass this instance's loot (if any) so the interior seeds from it instead
-    // of the hardcoded default. Cast: WorldStructure.loot uses string types;
-    // the interior expects ItemType — they're the same item ids at runtime.
-    this.scene.run('Interior', { source: 'world', buildingType: type, structureIndex, flipX: s.flipX, loot: s.loot as any })
+    if (WALKABLE_TYPES.has(type)) prepareRoom(this.game, interiorKey(type, structureIndex))
+    this.scene.run('Interior', { source: 'world', buildingType: type, structureIndex, flipX: s.flipX })
     this.scene.bringToTop('UI')
   }
 
-  // Re-skins built plots whose sprite depends on level (workshop L1 -> L2).
-  // Called on returning to the overworld, since upgrades happen in the interior.
-  private refreshPlotBuildingSprites() {
-    for (let i = 0; i < state.plots.length; i++) {
-      const plot = state.plots[i]
-      if (plot.built !== 'workshop') continue
-      const view = this.plotViews[i]
-      if (!view || !view.building) continue
-      const wantKey = plot.level >= 2 ? 'workshop_l2' : 'workshop'
-      if (view.building.texture.key === wantKey) continue
-      const depth = view.building.depth
-      view.building.destroy()
-      view.building = this.add.sprite(view.x, view.y, wantKey).setScale(SPRITE_SCALE).setDepth(depth)
+  private tryBuyAtPlot(plotId: EntityId, type: BuiltType) {
+    submitIntent({ kind: 'buy-building', plotId, type })
+  }
+
+  private plotTexture(plot: PlotState): string | null {
+    if (plot.built === 'empty') return null
+    return plot.built === 'workshop' && plot.level >= 2 ? 'workshop_l2' : plot.built
+  }
+
+  private syncPlots() {
+    for (const plot of state.plots.values()) {
+      const view = this.plotViews.get(plot.id) ?? attachPlotView(this, plot, this.plotViews, {
+        onPipeClick: (wx, wy) => this.handlePipeClick(wx, wy),
+        onDestroyPlot: (wx, wy) => submitIntent({ kind: 'destroy-plot', x: wx, y: wy }),
+      })
+      const want = this.plotTexture(plot)
+      if (want !== view.shown) this.applyPlotLook(plot, view, want)
+      const bubble = this.depotBubbles.get(plot.id)
+      if (plot.built === 'depot') {
+        if (!plot.depotOrder) plot.depotOrder = rollDepotOrder()
+        if (bubble?.order !== plot.depotOrder) this.buildDepotBubbles(plot)
+      } else if (bubble) {
+        bubble.container.destroy()
+        this.depotBubbles.delete(plot.id)
+      }
     }
   }
 
-  private tryBuyAtPlot(plotIndex: number, type: BuiltType) {
-    const ok = state.placeBuilding(plotIndex, type, this.registry)
-    if (!ok) return
-    const view = this.plotViews[plotIndex]
-    view.priceTag.destroy()
-    view.building = this.add.sprite(view.x, view.y, type).setScale(SPRITE_SCALE).setDepth(view.y + 8)
-    // honses can't walk through built plots; rope segments bounce off too
-    const plotAABB = { x: view.x - 24, y: view.y - 24, w: 48, h: 48, kind: 'building' as ObstacleKind }
-    this.obstacles.push(plotAABB)
-    this.plotBlockerBodies.set(plotIndex, this.addBlocker(plotAABB))
+  private static PLOT_BUILDING_BLOCK = 48
 
-    const def = BUILDINGS[type]
+  private applyPlotLook(plot: PlotState, view: PlotView, want: string | null) {
+    const previous = view.shown
+    view.shown = want
+    view.priceTag.setVisible(want === null)
+    if (want === null) {
+      if (view.building) { view.building.destroy(); view.building = null }
+      if (view.nameLabel) { view.nameLabel.destroy(); view.nameLabel = null }
+      const blocker = this.plotBlockers.get(plot.id)
+      if (blocker) {
+        const i = this.obstacles.indexOf(blocker.obs)
+        if (i !== -1) this.obstacles.splice(i, 1)
+        this.matter.world.remove(blocker.body)
+        this.plotBlockers.delete(plot.id)
+      }
+      if (previous !== null) this.spawnParticles(view.x, view.y, spriteColors(previous))
+      return
+    }
+    if (view.building) {
+      view.building.setTexture(want)
+      return
+    }
+    view.building = this.add.sprite(view.x, view.y, want).setScale(SPRITE_SCALE).setDepth(view.y + 8)
+    const B = Overworld.PLOT_BUILDING_BLOCK
+    const obs = { x: view.x - B / 2, y: view.y - B / 2, w: B, h: B, kind: 'building' as ObstacleKind }
+    this.obstacles.push(obs)
+    this.plotBlockers.set(plot.id, { obs, body: this.addBlocker(obs) })
+    const def = BUILDINGS[plot.built as BuiltType]
     view.nameLabel = createOutlinedLabel(
       this,
       view.x,
@@ -2101,78 +1464,21 @@ export class Overworld extends Phaser.Scene {
     ).setDepth(100000)
   }
 
-  // dig spacing: refuse if click is within this many pixels of an existing dig
-  private static DIG_MIN_SPACING = 12
-  // plant hit radius: dropping/clicking a sapling within this distance of a
-  // dirt patch will plant on it. More generous than DIG_MIN_SPACING so
-  // dropping doesn't require pixel-perfect aim.
-  private static PLANT_HIT_RADIUS = 28
-  // Axe hits required to fell a mature tree.
-  private static CHOP_HITS_TO_FELL = 12
-  // Pickaxe hits required to deplete a rock formation.
-  private static MINE_HITS_TO_DEPLETE = 12
-  // Axe hit-radius for destroying a placed post — matches CHOP_HIT_RADIUS.
-  private static POST_HIT_RADIUS = 18
-  // Dropped-item animation: a fresh drop pops up DROP_JUMP_HEIGHT px and
-  // settles over DROP_JUMP_MS, then floats with a gentle sine bob of
-  // DROP_BOB_AMP px at DROP_BOB_SPEED radians/ms. Bob is visual only —
-  // pickup range and depth sorting read the logical position in state.
-  private static DROP_JUMP_HEIGHT = 14
-  private static DROP_JUMP_MS = 360
-  private static DROP_BOB_AMP = 3
-  private static DROP_BOB_SPEED = 0.004
-  // Minimum time (ms) between axe swings.
-  private static CHOP_COOLDOWN_MS = 0
-  // Time (ms) for a planted sapling to grow into a mature tree. Divided by the
-  // dev time multiplier in the growth check so window.speed() fast-forwards it.
-  private static SAPLING_GROW_MS = 60000
-  // state.gameTime of the last axe swing, for the cooldown.
-  private lastChopAt = 0
-  // dig offset: the shovel cursor's tip is at (0,0) but the blade is lower-left.
-  // Offset the dirt patch so it appears at the blade, not the cursor tip.
-  private static DIG_OFFSET_X = 0
-  private static DIG_OFFSET_Y = 18
-  // reveal radius: buried items within this distance of a dig get unearthed.
-  private static DIG_REVEAL_RADIUS = 36
-  // pickup radius: player walking within this distance of a revealed item collects it.
-  private static PICKUP_RADIUS = 18
-  // Fresh drops can't be picked up for this long after landing, so the player
-  // sees the item on the ground (and the character collecting it) instead of
-  // it vanishing the instant it's created underfoot.
-  private static PICKUP_DELAY_MS = 500
-  // Loot magnet: items within this (larger) radius slide toward the player and
-  // get collected on arrival. Ease is the fraction of the gap closed per frame.
-  private static PICKUP_ATTRACT_RADIUS = 30
-  private static PICKUP_ATTRACT_EASE = 0.25
-  // dig duration: shovel stays planted for this long before dirt appears. Also
-  // gates further dig clicks so the player can't spam the shovel.
-  private static DIG_DURATION_MS = 3000
-  // dig shovel renders above all y-sorted world geometry so it never clips under rocks
   private static DIG_SPRITE_DEPTH = 100000
-  // true while a dig is in progress — blocks new dig clicks until resolved.
-  private digInProgress = false
+  private static DIG_PARTICLE_INTERVAL_MS = 400
 
   private placeTree(x: number, y: number) {
     const entry = addWildTree(x, y)
     if (this.treeInCullRange(entry.x, entry.y)) this.instantiateTree(entry)
   }
 
-  // Build the live objects (sprite + shadow + trunk obstacle + rope-blocker
-  // body) for a tree entry, and register them in the live-tree maps keyed by
-  // position. Idempotent: if the tree is already live, does nothing. Reads the
-  // entry's stage to pick the right sprite — so a culled-then-restored tree
-  // comes back in whatever state it was chopped to (mature/dead/stump). Mature
-  // and dead get a falling-canopy sprite (cottonwood / cottonwood_dead); a
-  // felled stump uses the stump sprite. Saplings are handled separately (they
-  // have their own sprite + no collision) — see instantiateSapling.
   private instantiateTree(entry: TreeEntry) {
     const { x: tx, y: ty } = entry
     const key = `${tx},${ty}`
-    if (this.matureTreeSprites.has(key) || this.plantedTreeSprites.has(key)) return  // already live
+    if (this.liveTrees.has(key) || this.plantedTreeSprites.has(key)) return
 
     if (entry.stage === 'sapling') { this.instantiateSapling(entry); return }
 
-    // shadow (mature/dead/stump all cast one; stump's is small but kept for parity)
     if (entry.stage !== 'stump') {
       const shadow = this.add.sprite(tx, ty + 26, 'tree_shadow').setScale(3).setDepth(ty + 17).setAlpha(0.3).setOrigin(0.3, 0.5)
       this.treeShadowSprites.set(key, shadow)
@@ -2182,18 +1488,14 @@ export class Overworld extends Phaser.Scene {
       : entry.stage === 'dead' ? 'cottonwood_dead'
       : 'cottonwood'
     const sprite = this.add.sprite(tx, ty, tex).setScale(3).setDepth(ty + 8)
-    this.matureTreeSprites.set(key, sprite)
+    this.liveTrees.set(key, { entry, sprite, hitsSeen: sharedState.treeChopHits.get(key) ?? 0 })
 
-    // trunk obstacle + rope-blocker body (stumps keep their trunk collision too,
-    // matching the pre-cull behavior where felling never removed the obstacle)
     const trunk = this.makeTreeTrunkObstacle(tx, ty)
     this.obstacles.push(trunk)
     const body = this.addBlocker(trunk)
     this.activeTreeBodies.set(key, { obs: trunk, body })
   }
 
-  // Sapling live objects: just the planted-sapling sprite. Saplings have no
-  // collision by design (you can walk through them), so no obstacle/body.
   private instantiateSapling(entry: { x: number; y: number }) {
     const key = `${entry.x},${entry.y}`
     if (this.plantedTreeSprites.has(key)) return
@@ -2201,14 +1503,10 @@ export class Overworld extends Phaser.Scene {
     this.plantedTreeSprites.set(key, sprite)
   }
 
-  // Tear down a tree's live objects (sprite, shadow, obstacle, body) without
-  // touching its data entry or its chop progress (treeHits) — so culling is
-  // purely visual/physical and a re-instantiated tree resumes exactly where it
-  // was. Used by cullTrees when a tree leaves the view margin.
   private deinstantiateTree(x: number, y: number) {
     const key = `${x},${y}`
-    const mature = this.matureTreeSprites.get(key)
-    if (mature) { mature.destroy(); this.matureTreeSprites.delete(key) }
+    const live = this.liveTrees.get(key)
+    if (live) { live.sprite.destroy(); this.liveTrees.delete(key) }
     const sapling = this.plantedTreeSprites.get(key)
     if (sapling) { sapling.destroy(); this.plantedTreeSprites.delete(key) }
     const shadow = this.treeShadowSprites.get(key)
@@ -2241,7 +1539,6 @@ export class Overworld extends Phaser.Scene {
     if (sprite) { sprite.destroy(); this.bushSprites.delete(key) }
   }
 
-  // Same view + hysteresis culling as cullTrees, but visual-only.
   private cullBushes() {
     const view = this.cameras.main.worldView
     const cm = TREE_CULL_MARGIN
@@ -2259,132 +1556,12 @@ export class Overworld extends Phaser.Scene {
     }
   }
 
-  // Promote a planted sapling to a mature tree. Updates the data entry's stage
-  // first, then — only if the sapling is currently live (on-screen) — swaps its
-  // sprite for the instantiated mature tree. If it's off-screen there are no
-  // live objects to swap; cullTrees will instantiate it as mature (reading the
-  // updated stage) whenever it next enters view.
-  private growSapling(t: TreeEntry) {
-    const wasLive = this.plantedTreeSprites.has(`${t.x},${t.y}`)
-    if (wasLive) this.deinstantiateTree(t.x, t.y)
-
-    promoteSaplingToMature(t)
-
-    if (wasLive) this.instantiateTree(t)
-  }
-
-  // Axe-click on a mature tree within range: shake it side to side as a hit
-  // reaction. Returns true if a tree was hit. (Felling comes later.)
-  private tryChop(clickX: number, clickY: number): boolean {
-    const now = state.gameTime
-    if (now - this.lastChopAt < Overworld.CHOP_COOLDOWN_MS) return false
-    const dx = clickX - this.player.x
-    const dy = clickY - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
-
-    const CHOP_CLEAVE_RADIUS = 90
-    const heldType = state.inventory[state.selectedInventorySlot]?.type
-    const heldDef = heldType ? ITEMS[heldType] : undefined
-    const level = (heldDef?.chopping ?? 1) * 0.5
-    const cleave = heldType === 'paul_bunyan'
-
-    const CHOP_HIT_RX = 18
-    const CHOP_HIT_RY = 26
-    const CHOP_HIT_DOWN = 14
-    for (const t of allTrees()) {
-      if (t.stage !== 'mature' && t.stage !== 'dead') continue
-      const tdx = clickX - (t.x - 6)
-      const tdy = clickY - (t.y + CHOP_HIT_DOWN)
-      if ((tdx * tdx) / (CHOP_HIT_RX * CHOP_HIT_RX) + (tdy * tdy) / (CHOP_HIT_RY * CHOP_HIT_RY) > 1) continue
-
-      this.applyChopHit(t, level)
-      if (cleave) {
-        const cleaveSq = CHOP_CLEAVE_RADIUS * CHOP_CLEAVE_RADIUS
-        for (const other of allTrees()) {
-          if (other === t) continue
-          if (other.stage !== 'mature' && other.stage !== 'dead') continue
-          const odx = other.x - t.x
-          const ody = other.y - t.y
-          const distSq = odx * odx + ody * ody
-          if (distSq > cleaveSq) continue
-          const dist = Math.sqrt(distSq)
-          const amount = level * (1 - dist / CHOP_CLEAVE_RADIUS)
-          if (amount <= 0) continue
-          this.applyChopHit(other, amount)
-        }
-      }
-      this.lastChopAt = now
-      return true
-    }
-    return false
-  }
-
-  // Apply one chop hit (possibly fractional) to a tree: shake the sprite,
-  // accumulate the hit amount, and fell on CHOP_HITS_TO_FELL. Fractional hits
-  // come from cleave axes — closer trees get full 1.0 hits, farther ones get
-  // smaller fractions, so a cluster falls in a chain instead of all at once.
-  private applyChopHit(t: TreeEntry, amount: number) {
-    const key = `${t.x},${t.y}`
-    const sprite = this.matureTreeSprites.get(key)
-    if (sprite) this.shakeTree(sprite, t.x)
-    const hits = (this.treeHits.get(key) ?? 0) + amount
-    if (hits >= Overworld.CHOP_HITS_TO_FELL) {
-      this.treeHits.delete(key)
-      this.fellTree(t, sprite)
-    } else {
-      this.treeHits.set(key, hits)
-    }
-  }
-
-  // Melee-click on a nearby coyote: deals `damage`, flashes it red, knocks it
-  // back. Shares the axe swing cooldown + range gate with tryChop, so one swing
-  // hits a tree OR an enemy. Returns true on a landed hit.
-  private tryMeleeEnemy(clickX: number, clickY: number, damage: number): boolean {
-    const now = state.gameTime
-    if (now - this.lastChopAt < Overworld.CHOP_COOLDOWN_MS) return false
-    const dx = clickX - this.player.x
-    const dy = clickY - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
-
-    // Hit area = each enemy's body AABB expanded by a margin, so a click anywhere
-    // on the visible enemy lands (raw body boxes are smaller than the sprites).
-    const M = 14
-    for (const ref of listEnemies(state.coyotes, [])) {
-      if (ref.enemy.dying) continue
-      const b = ref.body
-      if (clickX < b.x - M || clickX > b.x + b.w + M) continue
-      if (clickY < b.y - M || clickY > b.y + b.h + M) continue
-      if (!this.damageEnemy(ref, damage, this.player.x, this.player.y, false, true)) continue
-      this.lastChopAt = now
-      return true
-    }
-    const scoped = this.bandits.scopedBandits()
-    for (let si = 0; si < scoped.length; si++) {
-      const ba = scoped[si]
-      if (ba.dying) continue
-      const b = getBanditBodyAABB(ba)
-      if (clickX < b.x - M || clickX > b.x + b.w + M) continue
-      if (clickY < b.y - M || clickY > b.y + b.h + M) continue
-      if (!this.bandits.damageBandit(si, damage, this.player.x, this.player.y, false, true)) continue
-      this.lastChopAt = now
-      return true
-    }
-    return false
-  }
-
   private tryTalkToNpc(clickX: number, clickY: number): boolean {
     const ui = this.scene.get('UI') as UI
     if (ui.isDialogueOpen() || ui.dialogueInputConsumed()) return false
-    const idx = this.canTalkToNpc(clickX, clickY)
-    if (idx === null) return false
-    const npc = state.npcs[idx]
-    if (!npc) return false
-    if (npc.graph) {
-      const g = DIALOGUE_GRAPHS[npc.graph]
-      if (g) runDialogue(this.registry.events, g, { npcX: npc.x, npcY: npc.y })
-    } else {
-      this.registry.events.emit('open-dialogue', npc.lines)
-    }
+    const key = this.npcs.talkableAt(clickX, clickY)
+    if (key === null) return false
+    this.npcs.talk(key)
     return true
   }
 
@@ -2395,92 +1572,42 @@ export class Overworld extends Phaser.Scene {
 
     if (!ui.isCrateOpen()) {
       const crateSq = CRATE_RANGE * CRATE_RANGE
-      for (let ci = 0; ci < state.placedCrates.length; ci++) {
-        const c = state.placedCrates[ci]
+      for (const { crate: c } of this.crates.all()) {
         const dx = c.x - px
         const dy = c.y - py
         const d = dx * dx + dy * dy
         if (d <= crateSq && d < bestSq) {
           bestSq = d
-          const idx = ci
-          best = { x: c.x, y: c.y, promptDy: -16, rangeSq: crateSq, options: [{ label: 'Open', act: () => this.tryOpenCrate(px, py, CRATE_RANGE) }] }
+          best = { x: c.x, y: c.y, promptDy: -16, rangeSq: crateSq, options: [{ label: 'Open', act: () => this.tryOpenCrate(c.id) }] }
         }
       }
     }
 
-    if (state.mounted === null) {
-      const bodySq = BODY_LOOT_RANGE * BODY_LOOT_RANGE
-      for (const b of state.banditBodies) {
-        if (b.interiorKey !== undefined) continue
-        if (b.carried) continue
-        const dx = b.x - px
-        const dy = b.y - py
-        const d = dx * dx + dy * dy
-        if (d <= bodySq && d < bestSq) {
+    if (getLocalPlayer().mounted === null) {
+      const body = this.bandits.nearestLootableBody(px, py)
+      if (body) {
+        const d = (body.x - px) * (body.x - px) + (body.y - py) * (body.y - py)
+        if (d < bestSq) {
           bestSq = d
-          const bodyId = b.id
-          best = { x: b.x, y: b.y, promptDy: -12, rangeSq: bodySq, options: [{ label: 'Loot', act: () => { this.registry.events.emit('open-body', bodyId) } }] }
+          const bodyId = body.id
+          best = { x: body.x, y: body.y, promptDy: -12, rangeSq: BODY_LOOT_RANGE * BODY_LOOT_RANGE, options: [{ label: 'Loot', act: () => { this.registry.events.emit('open-body', bodyId) } }] }
         }
       }
-
-      const manSq = MANACLED_INTERACT_RANGE * MANACLED_INTERACT_RANGE
-      const scopedBandits = this.bandits.scopedBandits()
-      for (let i = 0; i < scopedBandits.length; i++) {
-        const ba = scopedBandits[i]
-        if (!ba.manacled || ba.dying) continue
-        const dx = ba.x - px
-        const dy = ba.y - py
-        const d = dx * dx + dy * dy
-        if (d <= manSq && d < bestSq) {
+      const ba = this.bandits.nearestManacled(px, py)
+      if (ba) {
+        const d = (ba.x - px) * (ba.x - px) + (ba.y - py) * (ba.y - py)
+        if (d < bestSq) {
           bestSq = d
-          const banditIdx = i
-          best = {
-            x: ba.x, y: ba.y, promptDy: -24, rangeSq: manSq,
-            options: [
-              { label: 'Inspect', act: () => {
-                const cur = this.bandits.scopedBandits()[banditIdx]
-                if (!cur || !cur.contents) return
-                this.registry.events.emit('open-live-contents', cur.contents, cur.name, cur.x, cur.y)
-              }},
-              { label: 'Pick Up', act: () => {
-                if (this.bandits.pickUpManacled(banditIdx)) {
-                  this.carriedBanditSprite = this.add.sprite(this.player.x, this.player.y - 16, 'player').setScale(PLAYER_SCALE).setDepth(this.player.depth + 1)
-                  this.carriedManacleSprite = outlineIcon(this.add.sprite(this.player.x, this.player.y - 16 + BANDIT_MANACLE_ICON_DY, 'item_manacles').setScale(1).setDepth(this.player.depth + 2), COLORS.worldBg)
-                }
-              }},
-              { label: 'Remove Manacles', act: () => {
-                if (this.bandits.unmanacle(banditIdx)) {
-                  state.inventoryAddAnywhere({ type: 'manacles', count: 1 })
-                  this.registry.events.emit('inventory-changed')
-                }
-              }},
-            ],
-          }
+          best = { x: ba.x, y: ba.y, promptDy: -24, rangeSq: MANACLED_INTERACT_RANGE * MANACLED_INTERACT_RANGE, options: this.bandits.manacledMenuOptions(ba.id) }
         }
       }
-
-      const npcSq = MANACLED_INTERACT_RANGE * MANACLED_INTERACT_RANGE
-      for (let i = 0; i < state.npcs.length; i++) {
-        const n = state.npcs[i]
-        const dx = n.x - px
-        const dy = n.y - py
-        const d = dx * dx + dy * dy
-        if (d <= npcSq && d < bestSq) {
-          bestSq = d
-          const npc = n
-          best = {
-            x: npc.x, y: npc.y, promptDy: -24, rangeSq: npcSq,
-            options: [
-              { label: 'Talk', act: () => {
-                if (npc.graph) {
-                  const g = DIALOGUE_GRAPHS[npc.graph]
-                  if (g) runDialogue(this.registry.events, g, { npcX: npc.x, npcY: npc.y })
-                } else {
-                  this.registry.events.emit('open-dialogue', npc.lines)
-                }
-              }},
-            ],
-          }
+      const npc = this.npcs.nearestTalkable(px, py)
+      if (npc && npc.distSq < bestSq) {
+        bestSq = npc.distSq
+        const npcKey = npc.key
+        best = {
+          x: npc.x, y: npc.y, promptDy: -24, rangeSq: NPC_TALK_RANGE * NPC_TALK_RANGE,
+          options: [{ label: 'Talk', act: () => this.npcs.talk(npcKey) }],
         }
       }
       const signSq = 60 * 60
@@ -2506,8 +1633,7 @@ export class Overworld extends Phaser.Scene {
         }
       }
       const deadTravelerSq = 60 * 60
-      for (let i = 0; i < state.deadTravelers.length; i++) {
-        const dt = state.deadTravelers[i]
+      for (const dt of [...this.siteDeadTravelers, ...state.graves]) {
         const dx = dt.x - px
         const dy = dt.y - py
         const d = dx * dx + dy * dy
@@ -2567,103 +1693,25 @@ export class Overworld extends Phaser.Scene {
     this.registry.events.emit('close-interact-menu')
   }
 
-  private openCarryHonseMenu(honseIdx: number) {
-    const h = state.honses[honseIdx]
+  private openCarryHonseMenu(honseId: EntityId) {
+    const h = state.honses.get(honseId)
+    if (!h) return
     const target: Interactable = {
       x: h.x, y: h.y, promptDy: -24, rangeSq: MOUNT_RANGE * MOUNT_RANGE,
       options: [
         { label: 'Ride', act: () => {
-          if (this.bandits.putDownCarried(this.player.x, this.player.y + 16)) {
-            if (this.carriedBanditSprite) { this.carriedBanditSprite.destroy(); this.carriedBanditSprite = null }
-            if (this.carriedManacleSprite) { this.carriedManacleSprite.destroy(); this.carriedManacleSprite = null }
-          }
-          this.mountNearestHonse()
+          submitIntent({ kind: 'put-down-bandit' })
+          submitIntent({ kind: 'mount' })
         }},
         { label: 'Place Bandit', act: () => {
-          if (!state.carriedBandit) return
-          state.honseBanditRiders.set(honseIdx, state.carriedBandit)
-          state.carriedBandit = null
-          if (this.carriedBanditSprite) { this.carriedBanditSprite.destroy(); this.carriedBanditSprite = null }
-          if (this.carriedManacleSprite) { this.carriedManacleSprite.destroy(); this.carriedManacleSprite = null }
-          const banditSpr = this.add.sprite(h.x, h.y + MOUNT_SADDLE_Y, 'player').setScale(PLAYER_SCALE).setDepth(h.y - 7)
-          const manSpr = outlineIcon(this.add.sprite(h.x, h.y + MOUNT_SADDLE_Y + BANDIT_MANACLE_ICON_DY, 'item_manacles').setScale(1).setDepth(h.y - 6), COLORS.worldBg)
-          this.honseBanditSprites.set(honseIdx, { bandit: banditSpr, manacles: manSpr })
+          submitIntent({ kind: 'place-bandit-on-honse', honseId: h.id })
         }},
       ],
     }
     this.openInteractMenu(target)
   }
 
-
-  // Try to mine a nearby rock formation with the pickaxe. For now: shake
-  // feedback only. Hit counting, depletion, and drops come later.
-  private tryMine(clickX: number, clickY: number): boolean {
-    const dx = clickX - this.player.x
-    const dy = clickY - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
-
-    const HIT_RADIUS = 24
-    const hitSq = HIT_RADIUS * HIT_RADIUS
-    let bestKey: string | null = null
-    let bestDistSq = hitSq
-    for (const k of this.rockSprites.keys()) {
-      const [tx, ty] = k.split(',').map(Number)
-      const odx = clickX - tx
-      const ody = clickY - ty
-      const dSq = odx * odx + ody * ody
-      if (dSq <= bestDistSq) {
-        bestDistSq = dSq
-        bestKey = k
-      }
-    }
-    if (!bestKey) return false
-
-    let key = bestKey
-    const blocker = this.rockMineBlockedBy.get(key)
-    if (blocker && this.rockSprites.has(blocker)) {
-      key = blocker
-    }
-
-    const targetFormKey = this.rockTileToFormation.get(key)
-    this.shakeFormation(targetFormKey)
-
-    const heldType = state.inventory[state.selectedInventorySlot]?.type
-    const heldDef = heldType ? ITEMS[heldType] : undefined
-    const miningPower = heldDef?.mining ?? 1
-    const level = miningPower === 1 ? Overworld.MINE_HITS_TO_DEPLETE / 22 : miningPower * 0.5
-    const cleave = heldType === 'toledo_pick'
-
-    this.applyMineHit(key, level)
-
-    if (cleave) {
-      const MINE_CLEAVE_RADIUS = 90
-      const cleaveSq = MINE_CLEAVE_RADIUS * MINE_CLEAVE_RADIUS
-      const [tx, ty] = key.split(',').map(Number)
-      const seenForms = new Set<string>()
-      if (targetFormKey) seenForms.add(targetFormKey)
-      for (const [otherKey, otherFormKey] of this.rockTileToFormation) {
-        if (seenForms.has(otherFormKey)) continue
-        if (!this.rockSprites.has(otherKey)) continue
-        const [ox, oy] = otherKey.split(',').map(Number)
-        const odx = ox - tx
-        const ody = oy - ty
-        const distSq = odx * odx + ody * ody
-        if (distSq > cleaveSq) continue
-        seenForms.add(otherFormKey)
-        const amount = level * (1 - Math.sqrt(distSq) / MINE_CLEAVE_RADIUS)
-        if (amount <= 0) continue
-        this.shakeFormation(otherFormKey)
-        for (const [tk, fk] of this.rockTileToFormation) {
-          if (fk !== otherFormKey || !this.rockSprites.has(tk)) continue
-          this.applyMineHit(tk, amount)
-        }
-      }
-    }
-    return true
-  }
-
-  private shakeFormation(formKey: string | undefined) {
-    if (!formKey) return
+  private shakeFormation(formKey: string) {
     const container = this.rockContainers.get(formKey)
     if (!container) return
     this.tweens.killTweensOf(container)
@@ -2679,471 +1727,135 @@ export class Overworld extends Phaser.Scene {
     })
   }
 
-  private applyMineHit(key: string, amount: number) {
-    const hits = (this.rockHits.get(key) ?? 0) + amount
-    if (hits >= Overworld.MINE_HITS_TO_DEPLETE) {
-      this.rockHits.delete(key)
-      this.depleteTile(key)
-    } else {
-      this.rockHits.set(key, hits)
-    }
-  }
-
-  // Destroy a single mined-out rock tile: remove its sprite, obstacle, and
-  // drop stone at its position. The formation shrinks piece by piece.
-  private depleteTile(key: string) {
-    const formKey = this.rockTileToFormation.get(key)
-
-    const sprite = this.rockSprites.get(key)
-    if (sprite) {
-      const [tx, ty] = key.split(',').map(Number)
-      // burst debris in the tile's own rock colors before it's gone
-      this.spawnParticles(tx, ty, spriteColors(sprite.texture.key))
-      sprite.destroy()
-      this.rockSprites.delete(key)
-
-      if (formKey) {
-        // Remove the old formation-wide collision if it still exists.
-        const rockBody = this.rockBodies.get(formKey)
-        if (rockBody) this.matter.world.remove(rockBody)
-        this.rockBodies.delete(formKey)
-        const collObs = this.rockCollision.get(formKey)
-        if (collObs) {
-          const ci = this.obstacles.indexOf(collObs)
-          if (ci !== -1) this.obstacles.splice(ci, 1)
-        }
-        this.rockCollision.delete(formKey)
-
-        // Remove all existing per-tile collisions for this formation.
-        for (const [tk, fk] of this.rockTileToFormation) {
-          if (fk !== formKey) continue
-          const existing = this.rockTileCollision.get(tk)
-          if (existing) {
-            const ci = this.obstacles.indexOf(existing.obs)
-            if (ci !== -1) this.obstacles.splice(ci, 1)
-            this.matter.world.remove(existing.body)
-            this.rockTileCollision.delete(tk)
-          }
-        }
-
-        // Rebuild per-tile collision for each surviving tile.
-        const TILE = 24
-        for (const [tk, fk] of this.rockTileToFormation) {
-          if (fk !== formKey || !this.rockSprites.has(tk)) continue
-          const [ttx, tty] = tk.split(',').map(Number)
-          const tileObs = { x: ttx - TILE / 2, y: tty - TILE / 2, w: TILE, h: TILE, kind: 'rock' as ObstacleKind }
-          this.obstacles.push(tileObs)
-          const tileBody = this.addBlocker(tileObs)
-          this.rockTileCollision.set(tk, { obs: tileObs, body: tileBody })
-        }
+  private syncRocks() {
+    let changed: Set<string> | null = null
+    let shaken: Set<string> | null = null
+    for (const [key, sprite] of this.rockSprites) {
+      const tile = rockTile(key)
+      if (!tile) continue
+      if (!isTileStanding(key)) {
+        this.spawnParticles(tile.x, tile.y, spriteColors(sprite.texture.key))
+        sprite.destroy()
+        this.rockSprites.delete(key)
+        this.rockHitsSeen.delete(key)
+        changed ??= new Set()
+        changed.add(tile.formKey)
+        continue
       }
-
-      let dir = 0   
-      let dropY = ty   
-      let centerBias = 0
-      let isolated = false  
-      if (formKey) {
-        const originX = Number(formKey.split(',')[0])
-        const baseY = Number(formKey.split(',')[1])
-        const centerX = originX + 24   // origin + TILE
-        if (tx < centerX - 1) dir = -1
-        else if (tx > centerX + 1) dir = 1
-        // always drop at the formation's base row, so the stacked top bump
-        // piece deposits at ground level instead of spewing from mid-air
-        dropY = baseY
-        // which neighbor tiles are still standing? (this tile's own sprite is
-        // already deleted above, so these reflect the remaining formation)
-        const leftStands = this.rockSprites.has(`${originX},${baseY}`)
-        const centerStands = this.rockSprites.has(`${centerX},${baseY}`)
-          || this.rockSprites.has(`${centerX},${baseY - 24}`)   // base or top bump
-        const rightStands = this.rockSprites.has(`${originX + 48},${baseY}`)
-        if (dir === -1) {
-          // left tile broke — neighbor is center
-          isolated = !centerStands
-        } else if (dir === 1) {
-          // right tile broke — neighbor is center
-          isolated = !centerStands
-        } else {
-          // center column broke — neighbors are left and right
-          isolated = !leftStands && !rightStands
-          if (!isolated) {
-            if (!leftStands && rightStands) centerBias = -1
-            else if (!rightStands && leftStands) centerBias = 1
-          }
-        }
+      const hits = sharedState.rockMineHits.get(key) ?? 0
+      if (hits > (this.rockHitsSeen.get(key) ?? 0)) {
+        shaken ??= new Set()
+        shaken.add(tile.formKey)
       }
-
-      // scatter 2–4 separate dropped items, each rolled independently. Each
-      // flies outward from the rock so it doesn't clip into remaining tiles.
-      const drops = 2 + Math.floor(Math.random() * 3)
-      for (let d = 0; d < drops; d++) {
-        // stagger each drop so they fly out one at a time — you can see each
-        // ore appear in sequence and read what you pulled
-        this.time.delayedCall(d * 50, () => {
-          const fly = isolated
-            ? 0
-            : dir !== 0
-              ? dir
-              : centerBias !== 0
-                ? centerBias
-                : (Math.random() < 0.5 ? -1 : 1)
-          const dist = 4 + Math.random() * 26         // wide random fly-out distance
-          // isolated → spread out around the break point (no side offset).
-          // otherwise → fly out to one side by dist.
-          const landX = isolated
-            ? tx + (Math.random() - 0.5) * 60
-            : tx + fly * dist
-          const landY = dropY + (Math.random() - 0.5) * 16
-          // sprite starts at the break point (tx) and arcs out to landX
-          this.dropStack(landX, landY, { type: rollOre(), count: 1 }, tx)
-        })
-      }
+      if (hits > 0) this.rockHitsSeen.set(key, hits)
+      else this.rockHitsSeen.delete(key)
     }
+    if (changed) for (const formKey of changed) {
+      const formation = rockFormation(formKey)
+      if (formation) this.rebuildRockCollision(formation)
+    }
+    if (shaken) for (const formKey of shaken) this.shakeFormation(formKey)
   }
 
-  // Non-destructive: is there a placed post within axe hit-radius of this
-  // point? Mirrors tryAxePost's search so the cursor (which calls this) can
-  // never disagree with whether a click would actually destroy a post.
-  isNearPost(x: number, y: number): boolean {
-    const hitSq = Overworld.POST_HIT_RADIUS * Overworld.POST_HIT_RADIUS
-    for (const p of state.placedPosts) {
-      const dx = x - p.x
-      const dy = y - p.y
-      if (dx * dx + dy * dy <= hitSq) return true
+  private rebuildRockCollision(formation: RockFormation) {
+    for (const entry of this.rockCollision.get(formation.key) ?? []) {
+      const i = this.obstacles.indexOf(entry.obs)
+      if (i !== -1) this.obstacles.splice(i, 1)
+      this.matter.world.remove(entry.body)
     }
-    return false
+    const standing = formation.tiles.filter(t => isTileStanding(t.key))
+    const boxes = standing.length === formation.tiles.length
+      ? [{ x: formation.x - ROCK_TILE / 2, y: formation.y - ROCK_TILE / 2, w: ROCK_TILE * 3, h: ROCK_TILE - 6, kind: 'rock' as ObstacleKind }]
+      : standing.map(t => ({ x: t.x - ROCK_TILE / 2, y: t.y - ROCK_TILE / 2, w: ROCK_TILE, h: ROCK_TILE, kind: 'rock' as ObstacleKind }))
+    const entries = boxes.map(obs => {
+      this.obstacles.push(obs)
+      return { obs, body: this.addBlocker(obs) }
+    })
+    this.rockCollision.set(formation.key, entries)
   }
 
-  // True if (x, y) is over a placed crate. Used by the cursor to show the
-  // grab affordance when hovering a crate (gated on range by the caller).
-  isNearCrate(x: number, y: number): boolean {
-    const hitSq = 26 * 26
-    for (const c of state.placedCrates) {
-      const dx = x - c.x
-      const dy = y - c.y
-      if (dx * dx + dy * dy <= hitSq) return true
-    }
-    return false
-  }
-
-  // ---- Unified action resolver ----
-  // Single source of truth for "what would a left-click at (worldX, worldY)
-  // do right now?" Both the worldBg click handler and the cursor call this,
-  // so the cursor can never show an affordance that disagrees with the click.
-  //
-  // Returns null when no action is feasible (→ default cursor). The `kind`
-  // drives the cursor texture via ACTION_CURSOR below; the handler's
-  // perform() dispatches on `kind` to fire the actual side effects.
-  //
-  // Pure — no side effects. Safe to call every frame from the cursor.
-
-  // --- can* predicates (pure feasibility gates) ---
-
-  canDestroyPost(wx: number, wy: number): number | null {
+  canDestroyPost(wx: number, wy: number): boolean {
     const dx = wx - this.player.x
     const dy = wy - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return null
-    const hitSq = Overworld.POST_HIT_RADIUS * Overworld.POST_HIT_RADIUS
-    let best: number | null = null
-    let bestDist = Infinity
-    for (let i = 0; i < state.placedPosts.length; i++) {
-      const p = state.placedPosts[i]
-      if (p.protected) continue
-      const pdx = wx - p.x
-      const pdy = wy - p.y
-      const d = pdx * pdx + pdy * pdy
-      if (d <= hitSq && d < bestDist) { best = i; bestDist = d }
-    }
-    return best
+    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
+    return findDestroyablePost(wx, wy) >= 0
   }
 
-  canDestroyCrate(wx: number, wy: number): number | null {
+  canDestroyCrate(wx: number, wy: number): boolean {
     const dx = wx - this.player.x
     const dy = wy - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return null
-    const hitSq = 26 * 26
-    let best: number | null = null
-    let bestDist = Infinity
-    for (let i = 0; i < state.placedCrates.length; i++) {
-      const c = state.placedCrates[i]
-      const cdx = wx - c.x
-      const cdy = wy - c.y
-      const d = cdx * cdx + cdy * cdy
-      if (d <= hitSq && d < bestDist) { best = i; bestDist = d }
-    }
-    return best
+    return dx * dx + dy * dy <= TOOL_RANGE * TOOL_RANGE && findCrateAt(wx, wy, CRATE_HIT_RADIUS, undefined) !== null
   }
 
-  // Which built plot is the point over, within tool range? Returns the plot
-  // index or null. Mirrors the plot-footprint test used by tryDig/tryPlacePost.
-  canDestroyPipe(wx: number, wy: number): number | null {
+  canDestroyDecor(wx: number, wy: number): boolean {
     const dx = wx - this.player.x
     const dy = wy - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return null
-    let best: number | null = null
-    let bestDist = Infinity
-    for (let i = 0; i < state.pipes.length; i++) {
-      const pipe = state.pipes[i]
-      const a = this.plotViews[pipe.fromPlot]
-      const b = this.plotViews[pipe.toPlot]
-      const d = pointToSegmentDist(wx, wy, a.x, a.y, b.x, b.y)
-      if (d <= 12 && d < bestDist) { best = i; bestDist = d }
-    }
-    return best
+    return dx * dx + dy * dy <= TOOL_RANGE * TOOL_RANGE && findDecorIndex(state.placedDecor, wx, wy, DECOR_HIT_RADIUS * OVERWORLD_DECOR_SCALE_MULT, IDENTITY_SPACE) >= 0
   }
 
-  // Empty plots return null — only built plots are destroyable.
-  canDestroyPlot(wx: number, wy: number): number | null {
+  canDestroyPipe(wx: number, wy: number): boolean {
     const dx = wx - this.player.x
     const dy = wy - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return null
-    for (let i = 0; i < this.plotViews.length; i++) {
-      if (state.plots[i].built === 'empty') continue
-      if (state.plots[i].built === 'depot') continue
-      const v = this.plotViews[i]
-      if (Math.abs(wx - v.x) < PLOT_SIZE / 2 && Math.abs(wy - v.y) < PLOT_SIZE / 2) return i
-    }
-    return null
+    return dx * dx + dy * dy <= TOOL_RANGE * TOOL_RANGE && findPipeAt(wx, wy) !== null
   }
 
-  canOpenCrate(wx: number, wy: number): number | null {
-    // The cursor must agree with the click. Each placed crate has a Phaser
-    // sprite (index-aligned with state.placedCrates) whose interactive bounds
-    // are what the click handler tests. Hit-test those same bounds here so
-    // cursor and click share one source of truth — no separate radius math
-    // that can drift away from the sprite's actual clickable area.
-    let best = -1
-    for (let i = 0; i < state.placedCrates.length; i++) {
-      const sprite = this.crateSprites[i]
-      if (!sprite) continue
-      const b = sprite.getBounds()
-      if (wx < b.x || wy < b.y || wx > b.x + b.width || wy > b.y + b.height) continue
-      best = i
-      break
-    }
-    if (best < 0) return null
-    const c = state.placedCrates[best]
+  canDestroyPlot(wx: number, wy: number): boolean {
+    const dx = wx - this.player.x
+    const dy = wy - this.player.y
+    return dx * dx + dy * dy <= TOOL_RANGE * TOOL_RANGE && findDestroyablePlot(wx, wy) !== null
+  }
+
+  canOpenCrate(wx: number, wy: number): EntityId | null {
+    const id = this.crates.underPointer(wx, wy)
+    const c = id !== null ? this.crates.get(id) : undefined
+    if (!c) return null
     const pdx = c.x - this.player.x
     const pdy = c.y - this.player.y
     if (pdx * pdx + pdy * pdy > CRATE_RANGE * CRATE_RANGE) return null
-    return best
-  }
-
-  canTalkToNpc(wx: number, wy: number): number | null {
-    const rangeSq = MANACLED_INTERACT_RANGE * MANACLED_INTERACT_RANGE
-    const px = this.player.x
-    const py = this.player.y
-    for (let i = 0; i < state.npcs.length; i++) {
-      const n = state.npcs[i]
-      const pdx = n.x - px
-      const pdy = n.y - py
-      if (pdx * pdx + pdy * pdy > rangeSq) continue
-      const cdx = wx - n.x
-      const cdy = wy - n.y
-      if (cdx * cdx + cdy * cdy <= 20 * 20) return i
-    }
-    return null
+    return c.id
   }
 
   canChopTree(wx: number, wy: number): boolean {
     const dx = wx - this.player.x
     const dy = wy - this.player.y
     if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
-    // Must match tryChop's elliptical hit area exactly (incl. downward bias),
-    // or the cursor would show "choppable" where a click wouldn't actually chop.
-    const CHOP_HIT_RX = 18
-    const CHOP_HIT_RY = 26
-    const CHOP_HIT_DOWN = 14
-    for (const t of allTrees()) {
-      if (t.stage !== 'mature' && t.stage !== 'dead') continue
-      const tdx = wx - (t.x - 6)
-      const tdy = wy - (t.y + CHOP_HIT_DOWN)
-      if ((tdx * tdx) / (CHOP_HIT_RX * CHOP_HIT_RX) + (tdy * tdy) / (CHOP_HIT_RY * CHOP_HIT_RY) <= 1) return true
-    }
-    return false
+    return findChoppableTree(wx, wy) !== null
   }
 
   canMineRock(wx: number, wy: number): boolean {
     const dx = wx - this.player.x
     const dy = wy - this.player.y
     if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
-    const hitSq = 24 * 24
-    for (const k of this.rockSprites.keys()) {
-      const [tx, ty] = k.split(',').map(Number)
-      const odx = wx - tx
-      const ody = wy - ty
-      if (odx * odx + ody * ody <= hitSq) return true
-    }
-    return false
+    return findMineTarget(wx, wy) !== null
   }
 
-  canMount(): number | null {
+  canMount(): EntityId | null {
     const rangeSq = MOUNT_RANGE * MOUNT_RANGE
-    for (let i = 0; i < state.honses.length; i++) {
-      const h = state.honses[i]
+    for (const h of state.honses.values()) {
       if (!HONSE_TRAITS[h.species].mountable) continue
       const dx = h.x - this.player.x
       const dy = h.y - this.player.y
-      if (dx * dx + dy * dy <= rangeSq) return i
+      if (dx * dx + dy * dy <= rangeSq) return h.id
     }
     return null
   }
 
-  // Mounted dismount target: the ridden honse, if the cursor is within
-  // MOUNT_RANGE of it. Cursor-relative (unlike canMount's player-relative
-  // check) so the player clicks near the honse to get off.
-  canDismount(wx: number, wy: number): number | null {
-    if (state.mounted === null) return null
-    const h = state.honses[state.mounted]
+  canDismount(wx: number, wy: number): EntityId | null {
+    const mounted = getLocalPlayer().mounted
+    if (mounted === null) return null
+    const h = state.honses.get(mounted)
     if (!h) return null
     const dx = h.x - wx
     const dy = h.y - wy
-    return dx * dx + dy * dy <= MOUNT_RANGE * MOUNT_RANGE ? state.mounted : null
+    return dx * dx + dy * dy <= MOUNT_RANGE * MOUNT_RANGE ? mounted : null
   }
 
-  // The resolver. Context: 'overworld' for world clicks/cursor, 'interior'
-  // for field/workshop (currently only tools matter there — no position
-  // predicates). worldX/worldY are the pointer's world-space coords.
   resolveOverworldAction(worldX: number, worldY: number): OverworldAction | null {
     const ui = this.scene.get('UI') as UI
     const holding = ui.getDragController()?.isHolding() ?? false
     return resolveAction(this.worldCtx, worldX, worldY, holding)
   }
 
-  // Axe-destroy a placed post: removes it from state, sprite, and collision,
-  // bursts wood particles, and drops the post item where it stood. Returns
-  // true if a post was destroyed.
-  private destroyPostAt(idx: number): boolean {
-    if (idx < 0 || idx >= state.placedPosts.length) return false
-    const p = state.placedPosts[idx]
-    if (p.protected) return false
-    const species = p.species ?? 'post'
-    const key = `${p.x},${p.y}`
-
-    const sprite = this.placedPostSprites.get(key)
-    if (sprite) sprite.destroy()
-    this.placedPostSprites.delete(key)
-    this.placedPostKeys.delete(key)
-
-    const postBody = this.placedPostBodies.get(key)
-    if (postBody) this.matter.world.remove(postBody)
-    this.placedPostBodies.delete(key)
-
-    const obsIdx = this.obstacles.findIndex(
-      o => o.kind === 'post' && o.originX === p.x && o.originY === p.y,
-    )
-    if (obsIdx !== -1) this.obstacles.splice(obsIdx, 1)
-
-    state.placedPosts.splice(idx, 1)
-
-    this.refreshPostNeighbors(p.x, p.y)
-
-    this.spawnParticles(p.x, p.y, spriteColors(species))
-    this.dropStack(p.x, p.y, { type: species, count: 1 })
-    return true
-  }
-
-  private tryAxePost(clickX: number, clickY: number): boolean {
-    const idx = this.canDestroyPost(clickX, clickY)
-    if (idx === null) return false
-    return this.destroyPostAt(idx)
-  }
-
-  destroyCrateAt(idx: number): boolean {
-    if (idx < 0 || idx >= state.placedCrates.length) return false
-    const c = state.placedCrates[idx]
-
-    const contents = c.contents
-    const cx = c.x
-    const cy = c.y
-
-    this.crateSprites[idx]?.destroy()
-    this.crateSprites.splice(idx, 1)
-    const body = this.crateBodies[idx]
-    if (body) this.matter.world.remove(body)
-    this.crateBodies.splice(idx, 1)
-
-    const obsIdx = this.obstacles.findIndex(
-      o => o.kind === 'crate' && o.originX === cx && o.originY === cy,
-    )
-    if (obsIdx !== -1) this.obstacles.splice(obsIdx, 1)
-
-    state.placedCrates.splice(idx, 1)
-
-    this.spawnParticles(cx, cy, spriteColors(ITEMS[(c.item ?? 'crate') as keyof typeof ITEMS].sprite))
-
-    const itemType = (c.item ?? 'crate')
-    const isLockbox = itemType === 'silver_lockbox' || itemType === 'gold_lockbox'
-    if (isLockbox) {
-      this.dropStack(cx, cy, { type: itemType, count: 1, unlocked: c.unlocked, contents })
-    } else {
-      this.dropStack(cx, cy, { type: itemType, count: 1 })
-      for (const stack of contents) {
-        if (!stack) continue
-        const landX = cx + (Math.random() - 0.5) * 48
-        const landY = cy + (Math.random() - 0.5) * 48
-        this.dropStack(landX, landY, stack, cx)
-      }
-    }
-    return true
-  }
-
-  private tryAxeCrate(clickX: number, clickY: number): boolean {
-    const idx = this.canDestroyCrate(clickX, clickY)
-    if (idx === null) return false
-    return this.destroyCrateAt(idx)
-  }
-
-  // Axe/pickaxe-destroy a built plot: tears down the building and reverts the
-  // plot to its empty, buildable state. Spills the plot's contents (producer
-  // output + workshop craft slots) back to the player via state.clearPlot, but
-  // refunds none of the build cost. Returns true if a plot was destroyed.
-  destroyPlotAt(plotIndex: number): boolean {
-    if (plotIndex < 0 || plotIndex >= state.plots.length) return false
-    const plot = state.plots[plotIndex]
-    if (plot.built === 'empty') return false
-    const view = this.plotViews[plotIndex]
-
-    const buildingType = plot.built
-
-    const spill = state.clearPlot(plotIndex)
-
-    for (let i = state.pipes.length - 1; i >= 0; i--) {
-      const p = state.pipes[i]
-      if (p.fromPlot === plotIndex || p.toPlot === plotIndex) this.removePipe(i)
-    }
-
-    if (view.building) { view.building.destroy(); view.building = null }
-    if (view.nameLabel) { view.nameLabel.destroy(); view.nameLabel = null }
-
-    const body = this.plotBlockerBodies.get(plotIndex)
-    if (body) this.matter.world.remove(body)
-    this.plotBlockerBodies.delete(plotIndex)
-
-    const obsIdx = this.obstacles.findIndex(
-      o => o.kind === 'building' && o.x === view.x - 24 && o.y === view.y - 24,
-    )
-    if (obsIdx !== -1) this.obstacles.splice(obsIdx, 1)
-
-    view.priceTag = this.add.bitmapText(view.x, view.y, 'main', '$', FONT.cost)
-      .setOrigin(0.5, 0.5)
-      .setTint(COLORS.plotPriceTag)
-
-    this.spawnParticles(view.x, view.y, spriteColors(buildingType))
-
-    for (const stack of spill) {
-      const landX = view.x + (Math.random() - 0.5) * 48
-      const landY = view.y + (Math.random() - 0.5) * 48
-      this.dropStack(landX, landY, stack, view.x)
-    }
-    return true
-  }
-
-  private tryDestroyPlot(clickX: number, clickY: number): boolean {
-    const plotIndex = this.canDestroyPlot(clickX, clickY)
-    if (plotIndex === null) return false
-    return this.destroyPlotAt(plotIndex)
-  }
   private shakeTree(sprite: Phaser.GameObjects.Sprite, baseX: number) {
     this.tweens.killTweensOf(sprite)
     sprite.x = baseX
@@ -3158,58 +1870,63 @@ export class Overworld extends Phaser.Scene {
     })
   }
 
-  // Fell a mature tree, stump revealed
-  private fellTree(t: TreeEntry, sprite?: Phaser.GameObjects.Sprite) {
-    const wasDead = t.stage === 'dead'
-    if (sprite) {
-      this.tweens.killTweensOf(sprite)
-      sprite.x = t.x
-      sprite.setTexture('cottonwood_stump')
+  private syncTreeChops() {
+    this.plantedKeys.clear()
+    for (const t of state.plantedTrees) {
+      const key = `${t.x},${t.y}`
+      this.plantedKeys.add(key)
+      const saplingLive = this.plantedTreeSprites.has(key)
+      if (t.stage === 'sapling') {
+        if (!saplingLive && this.treeInCullRange(t.x, t.y)) this.instantiateSapling(t)
+      } else if (saplingLive) {
+        this.deinstantiateTree(t.x, t.y)
+        this.instantiateTree(t)
+      }
     }
-    markTreeFelled(t)
-    const shadowKey = `${t.x},${t.y}`
-    const shadow = this.treeShadowSprites.get(shadowKey)
-    if (shadow) { shadow.destroy(); this.treeShadowSprites.delete(shadowKey) }
+    for (const key of this.plantedTreeSprites.keys()) {
+      if (this.plantedKeys.has(key)) continue
+      const comma = key.indexOf(',')
+      this.deinstantiateTree(Number(key.slice(0, comma)), Number(key.slice(comma + 1)))
+    }
+    for (const [key, live] of this.liveTrees) {
+      const hits = sharedState.treeChopHits.get(key) ?? 0
+      if (live.entry.stage === 'stump' && live.sprite.texture.key !== 'cottonwood_stump') this.playTreeFall(key, live.entry, live.sprite)
+      else if (hits > live.hitsSeen) this.shakeTree(live.sprite, live.entry.x)
+      live.hitsSeen = hits
+    }
+  }
 
-    const dir = (Math.floor(t.x) + Math.floor(t.y)) & 1 ? 1 : -1   
+  private playTreeFall(key: string, t: TreeEntry, sprite: Phaser.GameObjects.Sprite) {
+    const fallingTexture = sprite.texture.key
+    this.tweens.killTweensOf(sprite)
+    sprite.x = t.x
+    sprite.setTexture('cottonwood_stump')
+    const shadow = this.treeShadowSprites.get(key)
+    if (shadow) { shadow.destroy(); this.treeShadowSprites.delete(key) }
+
+    const dir = treeFallDir(t)
     const CUT_ROW = 11
     const cutFrac = CUT_ROW / 16
-    const falling = this.add.sprite(t.x, t.y + 9, wasDead ? 'cottonwood_dead' : 'cottonwood')
+    const falling = this.add.sprite(t.x, t.y + 9, fallingTexture)
       .setScale(3)
-      .setOrigin(0.5, cutFrac)        // pivot at the cut line
-      .setCrop(0, 0, 12, CUT_ROW)     // show only the top 11 rows
-      .setDepth(t.y + 19)             // just above the stump
-    // Two phases: slide off the stump first, THEN tip over as it goes.
+      .setOrigin(0.5, cutFrac)
+      .setCrop(0, 0, 12, CUT_ROW)
+      .setDepth(t.y + 19)
     this.tweens.chain({
       targets: falling,
-      onComplete: () => {
-        const lx = t.x + dir * 16
-        const ly = t.y + 13
-        const spread = [[-27, -2], [-9, 1], [9, -1], [27, 2]]
-        // Stagger each log and fly it outward from the FALLEN TOP's resting
-        // position (lx) — where the canopy half just landed — not the stump.
-        // Matches how mined ore bursts from the rock: staggered, arcing out.
-        spread.forEach(([ox, oy], d) => {
-          this.time.delayedCall(d * 50, () => {
-            this.dropStack(lx + ox, ly + oy, { type: 'wood', count: 1 }, lx)
-          })
-        })
-        // rest on the ground a moment before clearing
-        this.time.delayedCall(1200, () => falling.destroy())
-      },
+      completeDelay: TREE_REST_MS,
+      onComplete: () => falling.destroy(),
       tweens: [
         {
-          // phase 1: small slide away from the stump
           x: t.x + dir * 6,
-          duration: 200,
+          duration: TREE_SLIDE_MS,
           ease: 'Quad.easeOut',
         },
         {
-          // phase 2: tip over a little as it goes
           rotation: dir * Math.PI / 2,
-          x: t.x + dir * 16,
+          x: t.x + dir * TREE_LOG_DX,
           y: t.y + 9 + 4,
-          duration: 500,
+          duration: TREE_TIP_MS,
           ease: 'Quad.easeIn',
         },
       ],
@@ -3219,10 +1936,7 @@ export class Overworld extends Phaser.Scene {
   private makeTreeTrunkObstacle(tx: number, ty: number) {
     const TRUNK_W = 8
     const TRUNK_H = 2
-    // Trunk foot — the sprite has root/padding below the visible trunk, so the
-    // collision center sits above the sprite's bottom edge (ty + 24).
     const footY = ty + 18
-    // Centered on the trunk foot so collision is even north/south.
     return {
       x: tx - TRUNK_W / 2,
       y: footY - TRUNK_H / 2,
@@ -3232,60 +1946,11 @@ export class Overworld extends Phaser.Scene {
     }
   }
 
-  private makePostObstacle(px: number, py: number, species?: string) {
-    if (species === 'wood_wall') {
-      const g = this.postGridFor('wood_wall')
-      const vertical = state.placedPosts.some(p => p.x === px && (p.y === py - g || p.y === py + g))
-      if (vertical) {
-        // Vertical run: tall narrow box centered on the segment so it blocks
-        // movement through the sides, and stacks seamlessly with neighbors.
-        const W = 16, H = g
-        return {
-          x: px - W / 2,
-          y: py - H / 2,
-          w: W,
-          h: H,
-          kind: 'post' as ObstacleKind,
-          originX: px,
-          originY: py,
-        }
-      }
-    }
-    const POST_W = species === 'wood_wall' ? 48 : 15
-    const POST_H = species === 'wood_wall' ? 8 : 5
-    const bottomY = py + 4
-    return {
-      x: px - POST_W / 2,
-      y: bottomY - POST_H,
-      w: POST_W,
-      h: POST_H,
-      kind: 'post' as ObstacleKind,
-      originX: px,
-      originY: py,
-    }
-  }
-
-  // Collision body for a post. Deeper than the 5px visual footprint so a fast
-  // honse can't step over the thin bar in one frame (vertical-fence tunneling).
   private static POST_BLOCKER_H = 12
-  private makePostBlocker(px: number, py: number, species?: string): MatterJS.BodyType {
-    const obs = this.makePostObstacle(px, py, species)
+  private makePostBlocker(obs: { x: number; y: number; w: number; h: number }): MatterJS.BodyType {
     const cy = obs.y + obs.h / 2
     const blockerH = Math.max(Overworld.POST_BLOCKER_H, obs.h)
-    return this.addBlocker({
-      x: obs.x,
-      y: cy - blockerH / 2,
-      w: obs.w,
-      h: blockerH,
-    })
-  }
-
-  private static WATER_SOUTH_TRIM = 8
-
-  private makeTroughObstacle(wx: number, wy: number) {
-    const T = WOOD_TILE
-    const trim = Overworld.WATER_SOUTH_TRIM
-    return { x: wx - T / 2, y: wy - T / 2, w: T, h: T - trim, kind: 'trough' as ObstacleKind, originX: wx, originY: wy }
+    return this.addBlocker({ x: obs.x, y: cy - blockerH / 2, w: obs.w, h: blockerH })
   }
 
   private makeTroughBlocker(cx: number, cy: number, w: number, h: number): MatterJS.BodyType {
@@ -3298,21 +1963,6 @@ export class Overworld extends Phaser.Scene {
     )
   }
 
-  private troughSeams(x: number, y: number, kind: TroughKind): { cx: number; cy: number; w: number; h: number }[] {
-    const T = WOOD_TILE
-    const has = (cx: number, cy: number) => state.placedTroughs.some(t => t.x === cx && t.y === cy && t.kind === kind)
-    const out: { cx: number; cy: number; w: number; h: number }[] = []
-    if (has(x - T, y)) out.push({ cx: x - T / 2, cy: y - 4, w: T, h: 8 })
-    if (has(x + T, y)) out.push({ cx: x + T / 2, cy: y - 4, w: T, h: 8 })
-    if (has(x, y - T)) out.push({ cx: x, cy: y - T / 2 - 4, w: 20, h: T })
-    if (has(x, y + T)) out.push({ cx: x, cy: y + T / 2 - 4, w: 20, h: T })
-    if (has(x, y - T) && has(x - T, y) && has(x - T, y - T)) out.push({ cx: x - T / 2, cy: y - T / 2 - 4, w: 24, h: 16 })
-    if (has(x, y - T) && has(x + T, y) && has(x + T, y - T)) out.push({ cx: x + T / 2, cy: y - T / 2 - 4, w: 24, h: 16 })
-    if (has(x, y + T) && has(x - T, y) && has(x - T, y + T)) out.push({ cx: x - T / 2, cy: y + T / 2 - 4, w: 24, h: 16 })
-    if (has(x, y + T) && has(x + T, y) && has(x + T, y + T)) out.push({ cx: x + T / 2, cy: y + T / 2 - 4, w: 24, h: 16 })
-    return out
-  }
-
   private rebuildTroughCollision() {
     for (const entry of this.placedTroughCollision) {
       const oi = this.obstacles.indexOf(entry.obs)
@@ -3321,13 +1971,12 @@ export class Overworld extends Phaser.Scene {
     }
     this.placedTroughCollision.length = 0
     const T = WOOD_TILE
-    const trim = Overworld.WATER_SOUTH_TRIM
     for (const t of state.placedTroughs) {
-      const tileObs = this.makeTroughObstacle(t.x, t.y)
-      const tileBody = this.makeTroughBlocker(t.x, t.y - trim / 2, T, T - trim)
+      const tileObs = { ...troughObstacleBox(t.x, t.y), kind: 'trough' as ObstacleKind }
+      const tileBody = this.makeTroughBlocker(t.x, t.y - TROUGH_SOUTH_TRIM / 2, T, T - TROUGH_SOUTH_TRIM)
       this.obstacles.push(tileObs)
       this.placedTroughCollision.push({ obs: tileObs, body: tileBody })
-      for (const s of this.troughSeams(t.x, t.y, t.kind)) {
+      for (const s of troughSeams(t.x, t.y, (cx, cy) => hasTroughAt(cx, cy, t.kind))) {
         const seamObs = { x: s.cx - s.w / 2, y: s.cy - s.h / 2, w: s.w, h: s.h, kind: 'trough' as ObstacleKind }
         const seamBody = this.makeTroughBlocker(s.cx, s.cy, s.w, s.h)
         this.obstacles.push(seamObs)
@@ -3336,139 +1985,36 @@ export class Overworld extends Phaser.Scene {
     }
   }
 
-  private static PLAYER_HALF = 5
-
-  // Shared post-placement grid. Player placement (tryPlacePost) and settlement
-  // gen (instantiateSite) both snap to this, so authored fences always line up
-  // with hand-placed posts no matter what offsets a template uses.
-  private static POST_GRID = 10
-
-  // wood walls tile flush on a grid matching their rendered width; posts use
-  // the fine 10px grid.
-  private postGridFor(species?: string): number {
-    return species === 'wood_wall' ? 24 : Overworld.POST_GRID
-  }
-
-
-  // Change dismount location if above/under it
-  private solidBlockedAt(px: number, py: number, ignoreHonseIndex: number): boolean {
-    const half = Overworld.PLAYER_HALF
+  private solidBlockedAt(px: number, py: number, ignoreHonseId: EntityId): boolean {
+    const half = PLAYER_HALF
     for (const o of this.obstacles) {
       if (o.kind === 'building') continue
       if (aabbOverlap(px, py, half, o.x, o.y, o.w, o.h)) return true
     }
-    for (let i = 0; i < state.honses.length; i++) {
-      if (i === ignoreHonseIndex) continue
-      const b = getHonseBodyAABB(state.honses[i])
+    for (const h of state.honses.values()) {
+      if (h.id === ignoreHonseId) continue
+      const b = getHonseBodyAABB(h)
       if (aabbOverlap(px, py, half, b.x, b.y, b.w, b.h)) return true
     }
     return false
   }
 
-  mountNearestHonse(): boolean {
-    const rangeSq = MOUNT_RANGE * MOUNT_RANGE
-    for (let i = 0; i < state.honses.length; i++) {
-      const h = state.honses[i]
-      if (!HONSE_TRAITS[h.species].mountable) continue
-      const dx = h.x - this.player.x
-      const dy = h.y - this.player.y
-      if (dx * dx + dy * dy <= rangeSq) {
-        const rider = state.honseBanditRiders.get(i)
-        if (rider) {
-          state.honseBanditRiders.delete(i)
-          const sprites = this.honseBanditSprites.get(i)
-          if (sprites) { sprites.bandit.destroy(); sprites.manacles.destroy(); this.honseBanditSprites.delete(i) }
-          state.carriedBandit = rider
-          this.carriedBanditSprite = this.add.sprite(this.player.x, this.player.y - 16, 'player').setScale(PLAYER_SCALE).setDepth(this.player.depth + 1)
-          this.carriedManacleSprite = outlineIcon(this.add.sprite(this.player.x, this.player.y - 16 + BANDIT_MANACLE_ICON_DY, 'item_manacles').setScale(1).setDepth(this.player.depth + 2), COLORS.worldBg)
-          return true
-        }
-        state.mounted = i
-        return true
-      }
-    }
-    return false
-  }
-
-  dismount() {
-    if (state.mounted === null) return
-    this.horseGear = 0
-    const dismountedIdx = state.mounted
-    const h = state.honses[dismountedIdx]
-    if (h) h.tame = true
-    state.mounted = null
-    const south = h ? h.y + 12 : this.player.y + 14
-    const north = h ? h.y - 12 : this.player.y - 14
-    this.player.y = this.solidBlockedAt(this.player.x, south, dismountedIdx) ? north : south
-  }
-
-  // Single gate for all damage to the player. Returns false (no effect) during
-  // i-frames; otherwise applies damage, starts the 1s invuln window, and plays
-  // the red-blink hurt animation. Every damage source routes through here.
-  private static IFRAME_MS = 1000
-  private static ENEMY_KNOCKBACK = 250
-  // How long the enemy's AI yields to that impulse (the shove duration).
-  // Knockback impulse speed for honses, in Matter body velocity units (the
-  // body is driven by setVelocity, a different scale than coyote px/sec).
   private static HONSE_KNOCKBACK_V = 6
-  // How long the enemy's red hit-flash shows.
   private static ENEMY_HURT_MS = 400
   private static ENEMY_DEATH_MS = 200
 
-  // Spawn a bullet from the player toward (tx, ty). Straight-line travel,
-  // updated each frame in updateBullets. Damages coyotes on contact.
-  private static BULLET_DAMAGE = 5
-  private static BANDIT_BULLET_DAMAGE = 1
-  // A bandit fires from its own position along a pre-computed unit aim direction
-  // (already lead-solved). Same straight-line bullet as the player's, flagged as
-  // hostile so the bullet update tests it against the player instead of enemies.
-  private fireBanditBullet(bx: number, by: number, dirX: number, dirY: number) {
-    const angle = Math.atan2(dirY, dirX) + (this.gun.nextSpread() - 0.5) * BANDIT_SPREAD
-    this.gun.spawnHostile(this, bx, by, angle)
-  }
-
-  // Move bullets, check hits against this scene's population, despawn off-screen.
-  // The lifecycle lives in GunController; the hit consequences (enemies, honses,
-  // obstacles, player) are overworld-specific and supplied here as a callback.
   private updateBullets(dt: number) {
-    const cam = this.cameras.main
-    const margin = 80
-    const bounds = {
-      left: cam.worldView.x - margin,
-      right: cam.worldView.x + cam.worldView.width + margin,
-      top: cam.worldView.y - margin,
-      bottom: cam.worldView.y + cam.worldView.height + margin,
-    }
-    const hitSq = 24 * 24
-    this.gun.update(dt, bounds, (b: Bullet) => {
-      if (b.fromBandit) {
-        const pdx = b.x - this.player.x
-        const pdy = b.y - this.player.y
-        if (pdx * pdx + pdy * pdy <= hitSq) {
-          this.damagePlayer(Overworld.BANDIT_BULLET_DAMAGE)
+    if (!isSimulating()) advanceBullets(null, dt)
+    else stepBullets(null, dt, (b: Bullet) => {
+      if (b.owner === null) {
+        const hit = playerHitBy(b)
+        if (hit !== null) {
+          this.damagePlayer(hit, BANDIT_BULLET_DAMAGE)
           return true
         }
       } else {
-        for (const ref of listEnemies(state.coyotes, [])) {
-          if (ref.enemy.dying) continue
-          const cdx = b.x - ref.enemy.x
-          const cdy = b.y - (ref.enemy.y - 8)
-          if (cdx * cdx + cdy * cdy <= hitSq) {
-            this.damageEnemy(ref, Overworld.BULLET_DAMAGE, b.x - b.vx, b.y - b.vy, true)
-            return true
-          }
-        }
-        const scoped = this.bandits.scopedBandits()
-        for (let si = 0; si < scoped.length; si++) {
-          const ba = scoped[si]
-          if (ba.dying) continue
-          const cdx = b.x - ba.x
-          const cdy = b.y - (ba.y - 8)
-          if (cdx * cdx + cdy * cdy <= hitSq) {
-            this.bandits.damageBandit(si, Overworld.BULLET_DAMAGE, b.x - b.vx, b.y - b.vy, true, false)
-            return true
-          }
-        }
+        if (this.coyotes.bulletHit(b)) return true
+        if (this.bandits.bulletHit(b)) return true
       }
 
       for (const o of this.obstacles) {
@@ -3478,49 +2024,33 @@ export class Overworld extends Phaser.Scene {
         }
       }
 
-      for (let hi = 0; hi < state.honses.length; hi++) {
-        if (hi === state.mounted && !b.fromBandit) continue
-        if (state.honses[hi].dying) continue
-        const hb = getHonseBodyAABB(state.honses[hi])
+      const shooterMount = b.owner === null ? null : getPlayer(b.owner)?.mounted ?? null
+      for (const h of state.honses.values()) {
+        if (h.id === shooterMount) continue
+        if (h.dying) continue
+        const hb = getHonseBodyAABB(h)
         if (b.x >= hb.x && b.x <= hb.x + hb.w && b.y >= hb.y && b.y <= hb.y + hb.h) {
-          this.damageHonse(hi, Overworld.BULLET_DAMAGE, b.x, b.y)
+          this.damageHonse(h, BULLET_DAMAGE, b.x, b.y)
           return true
         }
       }
 
       return false
     })
+    this.bulletViews.sync(bulletsIn(null))
   }
 
-  // Damage any enemy: subtract hp, flash red, knock back away from (fromX,fromY),
-  // and mark it dying at <= 0 hp. The per-type sprite-sync loops handle the death
-  // tail (carcass, removal). Knockback magnitude is the one per-kind difference —
-  // a coyote darts back, a bandit just staggers.
-  // Returns true if the hit landed. An enemy still in its hurt-flash window is
-  // invulnerable — the flash IS the i-frame window — so rapid repeat hits on the
-  // same enemy are ignored until it stops flashing.
-  // Returns true if the hit landed. An enemy still in its hurt-flash window is
-  // invulnerable to MELEE (the flash IS the i-frame, stopping spam-clicks) — but
-  // bullets bypass it via ignoreInvuln, since they're already rate-limited by the
-  // gun's fire rate and travel time.
-  private damageEnemy(ref: EnemyRef, amount: number, fromX: number, fromY: number, ignoreInvuln = false, melee = false): boolean {
-    return damageEnemy(ref, amount, fromX, fromY, ignoreInvuln, melee)
-  }
-
-  private damageHonse(index: number, amount: number, fromX: number, fromY: number) {
-    const h = state.honses[index]
-    if (!h || h.dying) return
+  private damageHonse(h: Honse, amount: number, fromX: number, fromY: number) {
+    if (h.dying) return
     h.health -= amount
     h.hurtUntil = state.gameTime + Overworld.ENEMY_HURT_MS
-    spookHonse(h, fromX, fromY, state.gameTime, this.honseRng, true)
+    spookHonse(h, fromX, fromY, state.gameTime, worldRoll, true)
     let kx = h.x - fromX
     let ky = h.y - fromY
     const len = Math.sqrt(kx * kx + ky * ky) || 1
     kx /= len; ky /= len
     h.knockbackUntil = state.gameTime + ENEMY_KNOCKBACK_MS
-    // Honses are Matter bodies — knock them back with an impulse on the body,
-    // never by writing position. The body drives h.x/h.y back into state.
-    const mb = this.honseBodies[index]
+    const mb = this.honseBodies.get(h.id)
     if (mb) {
       if (mb.isSleeping) { mb.isSleeping = false; (mb as any).sleepCounter = 0 }
       this.matter.body.setVelocity(mb, { x: kx * Overworld.HONSE_KNOCKBACK_V, y: ky * Overworld.HONSE_KNOCKBACK_V })
@@ -3531,27 +2061,106 @@ export class Overworld extends Phaser.Scene {
     }
   }
 
-  damagePlayer(amount: number): boolean {
-    if (state.gameTime < this.invulnerableUntil) return false
-    state.changeHealth(-amount, this.registry)
-    this.invulnerableUntil = state.gameTime + Overworld.IFRAME_MS
-    this.playHurtBlink()
+  damagePlayer(peerId: PeerId, amount: number): boolean {
+    const p = getPlayer(peerId)
+    if (!p || p.health === 0) return false
+    if (state.gameTime < p.invulnerableUntil) return false
+    p.changeHealth(-amount)
+    if (p.health === 0) {
+      this.killPlayer(peerId)
+      return true
+    }
+    p.invulnerableUntil = state.gameTime + PLAYER_IFRAME_MS
+    if (peerId === LOCAL_PEER_ID) this.playHurtBlink()
     return true
+  }
+
+  private killPlayer(peerId: PeerId) {
+    const p = getPlayer(peerId)
+    if (!p) return
+    const grave = placeGrave(p.playerX, p.playerY, p.name)
+    const items = p.takeAllItems()
+    if (state.worldSettings.deathChest === true) placeDeathChest(items, grave.x, grave.y)
+    dismountPlayer(p)
+    putDownBandit(p)
+    if (peerId === LOCAL_PEER_ID) {
+      this.closeInteractMenu()
+      this.input.enabled = false
+      this.input.keyboard!.enabled = false
+      const elapsed = state.gameTime
+      ditherSwap(this.game, () => {
+        this.player.setVisible(false)
+        this.playerShadow.setVisible(false)
+        this.registry.events.emit('player-died', elapsed)
+      })
+    }
+  }
+
+  private respawnLocal() {
+    if (!submitIntent({ kind: 'respawn' })) return
+    const p = getLocalPlayer()
+    this.player.setPosition(p.respawnX, p.respawnY).setVisible(true)
+    this.playerShadow.setVisible(true)
+    this.playerLastX = this.player.x
+    this.playerLastY = this.player.y
+    this.wasInSafeZone = this.playerInSafeZone()
+    this.input.enabled = true
+    this.input.keyboard!.enabled = true
+    this.input.keyboard!.resetKeys()
+  }
+
+  private placeOffSaddle(honseId: EntityId) {
+    this.horseGear = 0
+    const h = state.honses.get(honseId)
+    const south = h ? h.y + 12 : this.player.y + 14
+    const north = h ? h.y - 12 : this.player.y - 14
+    this.player.y = this.solidBlockedAt(this.player.x, south, honseId) ? north : south
+  }
+
+  private syncHonseRiders() {
+    for (const [id, sprites] of this.honseBanditSprites) {
+      if (state.honseBanditRiders.has(id) && state.honses.has(id)) continue
+      sprites.bandit.destroy()
+      sprites.manacles.destroy()
+      this.honseBanditSprites.delete(id)
+    }
+    for (const id of state.honseBanditRiders.keys()) {
+      if (this.honseBanditSprites.has(id)) continue
+      const h = state.honses.get(id)
+      if (h) this.createHonseRiderSprites(h)
+    }
+  }
+
+  private drainLocalEvents() {
+    const self = getLocalPlayer()
+    if (this.lastLocalMount !== null && self.mounted === null) this.placeOffSaddle(this.lastLocalMount)
+    this.lastLocalMount = self.mounted
+    if (isSimulating()) for (const cmd of sharedState.takeNpcCommands()) this.npcs.applyCommand(cmd)
+    const ui = this.scene.get('UI') as UI
+    if (!ui.isDialogueOpen()) {
+      const start = self.dialogueStarts.shift()
+      if (start) runDialogue(this.registry.events, start.graphId, { npcX: start.npcX, npcY: start.npcY })
+    }
+  }
+
+  private syncGraves() {
+    for (let i = this.graveSprites.length; i < state.graves.length; i++) {
+      const t = state.graves[i]
+      this.graveSprites.push(this.add.sprite(t.x, t.y, t.sprite).setScale(GRAVE_SCALE).setDepth(t.y))
+    }
   }
 
   private playHurtBlink() {
     const p = this.player
     p.setTexture('player_hurt')
-    p.setVisible(false)   // first blink-off lands on the impact frame
-    // red silhouette blinks in and out across the i-frame window (NES style):
-    // visible-red, gone, visible-red, gone... then restore the normal sprite.
+    p.setVisible(false)
     const event = this.time.addEvent({
       delay: 100,
       repeat: 9,
       callback: () => {
         if (event.repeatCount === 0) {
           p.setVisible(true)
-          p.setTexture('player')
+          p.setTexture(playerTexture(getLocalPlayer()))
         } else {
           p.setVisible(!p.visible)
         }
@@ -3559,25 +2168,20 @@ export class Overworld extends Phaser.Scene {
     })
   }
 
-  // True if the player is inside any safe zone (the original spawn area).
   private playerInSafeZone(): boolean {
-    const px = this.player.x, py = this.player.y
-    for (const z of this.safeZones) {
-      if (px >= z.x && px <= z.x + z.w && py >= z.y && py <= z.y + z.h) return true
-    }
-    return false
+    return inSafeZone(this.player.x, this.player.y)
   }
 
-  private collidesAt(px: number, py: number, ignoreHonseIndex?: number, checkBuildings = ignoreHonseIndex !== undefined, ignoreAllHonses = false): boolean {
-    const half = Overworld.PLAYER_HALF
+  private collidesAt(px: number, py: number, ignoreHonseId?: EntityId, checkBuildings = ignoreHonseId !== undefined, ignoreAllHonses = false): boolean {
+    const half = PLAYER_HALF
     for (const o of this.obstacles) {
       if (!checkBuildings && o.kind === 'building') continue
       if (aabbOverlap(px, py, half, o.x, o.y, o.w, o.h)) return true
     }
     if (!ignoreAllHonses) {
-      for (let i = 0; i < state.honses.length; i++) {
-        if (i === ignoreHonseIndex) continue
-        const b = getHonseBodyAABB(state.honses[i])
+      for (const h of state.honses.values()) {
+        if (h.id === ignoreHonseId) continue
+        const b = getHonseBodyAABB(h)
         if (aabbOverlap(px, py, half, b.x, b.y, b.w, b.h)) return true
       }
     }
@@ -3585,45 +2189,33 @@ export class Overworld extends Phaser.Scene {
   }
 
   spawnRockFormation(x: number, y: number) {
-    const TILE = 24
-    const bottomY = y + TILE / 2   // bump sprite anchor (vertical position)
-    const sortDepth = y 
-    const formKey = `${x},${y}`
-    const container = this.add.container(0, 0).setDepth(sortDepth)
-    this.rockContainers.set(formKey, container)
-    const register = (sprite: Phaser.GameObjects.Sprite, tx: number, ty: number) => {
-      sprite.setDepth(sortDepth)
+    const formation = addRockFormation(x, y)
+    const container = this.add.container(0, 0).setDepth(y)
+    this.rockContainers.set(formation.key, container)
+    for (const t of formation.tiles) {
+      if (!isTileStanding(t.key)) continue
+      const sprite = this.makeRockSprite(t, y + ROCK_TILE / 2).setDepth(y)
       container.add(sprite)
-      const key = `${tx},${ty}`
-      this.rockSprites.set(key, sprite)
-      this.rockTileToFormation.set(key, formKey)
+      this.rockSprites.set(t.key, sprite)
+      const hits = sharedState.rockMineHits.get(t.key) ?? 0
+      if (hits > 0) this.rockHitsSeen.set(t.key, hits)
     }
-
-    register(this.add.sprite(x, y, 'rock_tl').setScale(3), x, y)
-    register(this.add.sprite(x + TILE * 2, y, 'rock_tr').setScale(3), x + TILE * 2, y)
-
-    const midX = x + TILE
-    const BUMP_W = 8, BUMP_H = 11, TOP_ROWS = 5  
-    const base = this.add.sprite(midX, bottomY, 'rock_bump').setScale(3)
-      .setOrigin(0.5, 1)
-      .setCrop(0, TOP_ROWS, BUMP_W, BUMP_H - TOP_ROWS)
-    register(base, midX, y)
-    // top piece — top rows, SAME position and origin as base, different crop
-    const top = this.add.sprite(midX, bottomY, 'rock_bump').setScale(3)
-      .setOrigin(0.5, 1)
-      .setCrop(0, 0, BUMP_W, TOP_ROWS)
-    register(top, midX, y - TILE)   
-    this.rockMineBlockedBy.set(`${midX},${y}`, `${midX},${y - TILE}`)
-    this.rockBodies.set(formKey, this.addBlocker({ x: x - TILE / 2, y: y - TILE / 2, w: TILE * 3, h: TILE - 6 }))
-    const collObs = { x: x - TILE / 2, y: y - TILE / 2, w: TILE * 3, h: TILE - 6, kind: 'rock' as ObstacleKind }
-    this.obstacles.push(collObs)
-    this.rockCollision.set(formKey, collObs)
+    this.rebuildRockCollision(formation)
   }
 
-  // Single source of truth for everything physical on the map
+  private makeRockSprite(t: RockTile, bottomY: number): Phaser.GameObjects.Sprite {
+    const BUMP_W = 8, BUMP_H = 11, TOP_ROWS = 5
+    switch (t.piece) {
+      case 'left': return this.add.sprite(t.x, t.y, 'rock_tl').setScale(3)
+      case 'right': return this.add.sprite(t.x, t.y, 'rock_tr').setScale(3)
+      case 'base': return this.add.sprite(t.x, bottomY, 'rock_bump').setScale(3).setOrigin(0.5, 1).setCrop(0, TOP_ROWS, BUMP_W, BUMP_H - TOP_ROWS)
+      case 'top': return this.add.sprite(t.x, bottomY, 'rock_bump').setScale(3).setOrigin(0.5, 1).setCrop(0, 0, BUMP_W, TOP_ROWS)
+    }
+  }
+
   getBlockers(pad = 40): { x: number; y: number; radius: number }[] {
     const out = this.obstacles.map(o => obstacleBlocker(o, pad))
-    for (const h of state.honses) {
+    for (const h of state.honses.values()) {
       out.push({ x: h.x, y: h.y, radius: 20 + pad })
     }
     return out
@@ -3631,6 +2223,28 @@ export class Overworld extends Phaser.Scene {
 
   private getWorldGenBlockers(pad = 40): { x: number; y: number; radius: number }[] {
     return this.obstacles.filter(o => WORLD_GEN_BLOCKER_KINDS.has(o.kind)).map(o => obstacleBlocker(o, pad))
+  }
+
+  private boxBlocked(x: number, y: number, w: number, h: number): boolean {
+    for (const o of this.obstacles) {
+      if (boxOverlap(x, y, w, h, o.x, o.y, o.w, o.h)) return true
+    }
+    for (const hs of state.honses.values()) {
+      const b = getHonseBodyAABB(hs)
+      if (boxOverlap(x, y, w, h, b.x, b.y, b.w, b.h)) return true
+    }
+    return false
+  }
+
+  private addSolid(aabb: { x: number; y: number; w: number; h: number }): () => void {
+    const obs = { x: aabb.x, y: aabb.y, w: aabb.w, h: aabb.h, kind: 'solid_building' as ObstacleKind }
+    this.obstacles.push(obs)
+    const body = this.addBlocker(obs)
+    return () => {
+      const i = this.obstacles.indexOf(obs)
+      if (i !== -1) this.obstacles.splice(i, 1)
+      this.matter.world.remove(body)
+    }
   }
 
   private addBlocker(aabb: { x: number; y: number; w: number; h: number }): MatterJS.BodyType {
@@ -3647,774 +2261,134 @@ export class Overworld extends Phaser.Scene {
     console.log(`[place] ${label} @ ${Math.round(x)}, ${Math.round(y)}`)
   }
 
-  // Creates the sprite for a dropped item and returns it.
-  private spawnDroppedSprite(x: number, y: number, type: ItemType, jump: boolean, flyFromX?: number): Phaser.GameObjects.Sprite {
-    const sprite = this.add.sprite(x, y, ITEMS[type].sprite)
-      .setScale(ITEMS[type].scale)
-      .setDepth(y - 12)
-    sprite.setData('baseY', y)
-    sprite.setData('bobPhase', Math.random() * Math.PI * 2)
-    // fresh drops are locked from pickup briefly so they don't vanish underfoot;
-    // restored drops (from save) are immediately collectable.
-    // pickupAt is a game-time stamp (read against state.gameTime in update),
-    // so the post-drop delay freezes with everything else on pause.
-    sprite.setData('pickupAt', jump ? state.gameTime + Overworld.PICKUP_DELAY_MS : 0)
-    if (jump) {
-      // not settled yet — the bob loop skips it so it can't fight the tween
-      sprite.setData('settled', false)
-      sprite.y = y - Overworld.DROP_JUMP_HEIGHT
-      // optional horizontal fly-out: start at flyFromX and arc to the final x
-      // (used by mining so ore visibly bursts away from the rock)
-      if (flyFromX !== undefined) sprite.x = flyFromX
-      // Horizontal fly-out eases smoothly to a stop (no sideways bounce).
-      if (flyFromX !== undefined) {
-        this.tweens.add({
-          targets: sprite,
-          x,
-          duration: Overworld.DROP_JUMP_MS,
-          ease: 'Quad.easeOut',
-        })
-      }
-      // Vertical landing hop bounces, then hands off to the float bob.
-      this.tweens.add({
-        targets: sprite,
-        y,
-        duration: Overworld.DROP_JUMP_MS,
-        ease: 'Bounce.easeOut',
-        onComplete: () => {
-          // hand off at the bob's trough (sin = -1) so it starts at rest with
-          // zero vertical velocity, then eases upward — no reversal jerk.
-          sprite.setData('baseY', y + Overworld.DROP_BOB_AMP)
-          // Seed the phase against the game clock (same clock the bob loop
-          // reads) so sin() = -1 at this handoff instant: starts at the trough,
-          // at rest, no reversal jerk — and freezes cleanly on pause.
-          sprite.setData('bobPhase', -state.gameTime * Overworld.DROP_BOB_SPEED - Math.PI / 2)
-          sprite.setData('settled', true)
-        },
-      })
-    } else {
-      sprite.setData('settled', true)
-    }
-    return sprite
-  }
-
-  private dropStack(x: number, y: number, stack: ItemStack, flyFromX?: number) {
-    state.droppedItems.push({ x, y, stack })
-    this.droppedSprites.push(this.spawnDroppedSprite(x, y, stack.type, true, flyFromX))
-    this.logPlacement(stack.type, x, y)
-  }
-
-  // Eat the selected hotbar food (if any), applying crumbs in the world.
-  // Returns true if something was eaten. Shared by left and right click so
-  // either button consumes the held-in-hotbar food.
   private eatSelectedFood(): boolean {
-    const def = state.eatFromSlot(state.selectedInventorySlot, this.registry)
-    if (!def) return false
+    const def = this.peekSelectedEdibleDef()
+    if (!def || !submitIntent({ kind: 'eat', slot: getLocalPlayer().selectedInventorySlot })) return false
     this.spawnCrumbs(this.player.x, this.player.y, def.crumbColor!)
     return true
   }
 
-  // Returns the ItemDef of the selected hotbar item if edible, else undefined.
   private peekSelectedEdibleDef(): ItemDef | undefined {
-    const stack = state.inventory[state.selectedInventorySlot]
+    const self = getLocalPlayer()
+    const stack = self.inventory[self.selectedInventorySlot]
     if (!stack) return undefined
     const def = ITEMS[stack.type]
     if (!def.edible) return undefined
     return def
   }
 
-  // Four waves of food-colored crumbs spraying from the player. Pixel-art friendly:
-  // no fade, just arc-and-snap-and-vanish like spawnParticles.
   private spawnCrumbs(x: number, y: number, color: number) {
     spawnCrumbs(this, x, y, color)
   }
 
-  private trySaplingPlant(clickX: number, clickY: number): boolean {
-    const slotIdx = state.selectedInventorySlot
-    const stack = state.inventory[slotIdx]
-    if (!stack || stack.type !== 'cottonwood_sapling') return false
-    const planted = this.tryPlantFromStack(clickX, clickY, stack)
-    if (planted) {
-      if (stack.count <= 0) state.inventory[slotIdx] = null
-      this.registry.events.emit('inventory-changed')
-    }
-    return planted
-  }
-
   private tryMalletClick(clickX: number, clickY: number): boolean {
-    if (state.inventory[state.selectedInventorySlot]?.type !== 'mallet') return false
+    const self = getLocalPlayer()
+    if (self.inventory[self.selectedInventorySlot]?.type !== 'mallet') return false
     const point = { x: Math.round(clickX), y: Math.round(clickY) }
     if (!this.malletFrom) {
       this.malletFrom = point
-      console.log(`[mallet] A set at ${point.x}, ${point.y} — click again to lay the ${this.malletModeName()}`)
+      console.log(`[mallet] A set at ${point.x}, ${point.y} — click again to lay the ${malletModeName(this.malletMode)}`)
       return true
     }
     const a = this.malletFrom
     const b = point
-    this.paintDirtLine(a, b, Overworld.MALLET_PATH_WIDTH, this.malletMode)
+    const width = this.malletMode === Terrain.Water ? this.malletRiverWidth : Overworld.MALLET_PATH_WIDTH
+    this.paintDirtLine(a, b, width, this.malletMode)
     this.chunkTerrain?.bakeVisible()
-    console.log(`this.paintDirtLine({ x: ${a.x}, y: ${a.y} }, { x: ${b.x}, y: ${b.y} }, ${Overworld.MALLET_PATH_WIDTH}, Terrain.${this.malletMode === Terrain.TilledDirt ? 'TilledDirt' : 'PathDirt'})`)
+    console.log(`this.paintDirtLine({ x: ${a.x}, y: ${a.y} }, { x: ${b.x}, y: ${b.y} }, ${width}, Terrain.${MALLET_MODES[this.malletModeIndex()].terrainKey})`)
     this.malletFrom = null
     return true
   }
 
-  private malletModeName(): string {
-    return this.malletMode === Terrain.TilledDirt ? 'tilled dirt' : 'path'
+  private malletModeIndex(): number {
+    return MALLET_MODES.findIndex(m => m.terrain === this.malletMode)
   }
 
-  // True if (x, y) is inside the safe zone the deed is bound to. Always true
-  // for deeds without a regionId (legacy / no restriction).
-  private deedInRegion(def: ItemDef, x: number, y: number): boolean {
-    if (!def.regionId) return true
-    const idx = def.regionId === 'las_salinas' ? 0 : 1
-    const z = this.safeZones[idx]
-    if (!z) return false
-    return x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h
+  spawnCrate(x: number, y: number, item: ItemType = 'crate') {
+    this.crates.place(x, y, item, createContainerContents(item), !isLockbox(item))
   }
 
-  private tryPlaceDeed(clickX: number, clickY: number): boolean {
-    const slotIdx = state.selectedInventorySlot
-    const stack = state.inventory[slotIdx]
-    if (!stack) return false
-    const def = ITEMS[stack.type]
-    if (def.deedCols == null || def.deedRows == null) return false
-    if (!this.deedInRegion(def, clickX, clickY)) return false
-    const dx = clickX - this.player.x
-    const dy = clickY - this.player.y
+  private startPostDrag(clickX: number, clickY: number): boolean {
+    const self = getLocalPlayer()
+    const postStack = self.inventory[self.selectedInventorySlot]
+    if (!postStack) return false
+    const species = postStack.type
+    if (!isPostSpecies(species)) return false
+    const g = postGridFor(species)
+    const sx = Math.round(clickX / g) * g
+    const sy = Math.round(clickY / g) * g
+    const dx = sx - this.player.x
+    const dy = sy - this.player.y
     if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
-    const placed = stampDeedGrid(this, clickX, clickY, def.deedCols, def.deedRows, this.plotViews, { obstacles: this.obstacles }, {
-      onPipeClick: (wx, wy) => this.handlePipeClick(wx, wy),
-      onDestroyPlot: (wx, wy) => this.tryDestroyPlot(wx, wy),
-    })
-    if (placed) {
-      stack.count -= 1
-      if (stack.count <= 0) state.inventory[slotIdx] = null
-      this.registry.events.emit('inventory-changed')
-    }
-    return placed
+    this.postDragAnchor = { x: sx, y: sy }
+    this.postDragSpecies = species
+    return true
   }
 
-  private tryPlacePost(clickX: number, clickY: number): boolean {
-    const slotIdx = state.selectedInventorySlot
-    const stack = state.inventory[slotIdx]
-    if (!stack || (stack.type !== 'post' && stack.type !== 'cedar_post' && stack.type !== 'iron_post' && stack.type !== 'wood_wall')) return false
-    const dx = clickX - this.player.x
-    const dy = clickY - this.player.y
+  private startTroughDrag(clickX: number, clickY: number, kind: TroughKind): boolean {
+    const { x: sx, y: sy } = sharedState.woodCellCenter(clickX, clickY)
+    const dx = sx - this.player.x
+    const dy = sy - this.player.y
     if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
-    const species = stack.type
-
-    const POST_GRID = this.postGridFor(species)
-    const x = Math.round(clickX / POST_GRID) * POST_GRID
-    const y = Math.round(clickY / POST_GRID) * POST_GRID
-
-    if (this.placedPostKeys.has(`${x},${y}`)) return false
-
-    for (const v of this.plotViews) {
-      if (Math.abs(x - v.x) < PLOT_SIZE / 2 && Math.abs(y - v.y) < PLOT_SIZE / 2) return false
-    }
-    const STRUCTURE_KEEPOUT = 18
-    for (const s of state.worldStructures) {
-      if (Math.abs(x - s.x) < STRUCTURE_KEEPOUT && Math.abs(y - s.y) < STRUCTURE_KEEPOUT) return false
-    }
-    const newObs = this.makePostObstacle(x, y, species)
-    const POST_OBSTACLE_SLACK = 8
-    for (const o of this.obstacles) {
-      if (o.kind === 'post') continue
-      const slack = o.kind === 'trough' ? 0 : POST_OBSTACLE_SLACK
-      const ox = o.x + slack
-      const oy = o.y + slack
-      const ow = Math.max(0, o.w - slack * 2)
-      const oh = Math.max(0, o.h - slack * 2)
-      if (boxOverlap(newObs.x, newObs.y, newObs.w, newObs.h, ox, oy, ow, oh)) return false
-    }
-    for (const h of state.honses) {
-      const b = getHonseBodyAABB(h)
-      if (boxOverlap(newObs.x, newObs.y, newObs.w, newObs.h, b.x, b.y, b.w, b.h)) return false
-    }
-    const half = Overworld.PLAYER_HALF
-    if (boxOverlap(newObs.x, newObs.y, newObs.w, newObs.h,
-      this.player.x - half, this.player.y - half, half * 2, half * 2)) return false
-
-    state.placedPosts.push({ x, y, species })
-    this.spawnPostSprite(x, y, species)
-    this.obstacles.push(newObs)
-    this.placedPostBodies.set(`${x},${y}`, this.makePostBlocker(x, y, species))
-    this.logPlacement(species, x, y)
-    this.refreshPostNeighbors(x, y)
-
-    stack.count -= 1
-    if (stack.count <= 0) state.inventory[slotIdx] = null
-    this.registry.events.emit('inventory-changed')
+    this.troughDragAnchor = { x: sx, y: sy }
+    this.troughDragKind = kind
     return true
   }
 
-  spawnCrate(x: number, y: number, item: string = 'crate') {
-    const isLockbox = item === 'silver_lockbox' || item === 'gold_lockbox'
-    state.placedCrates.push({ x, y, item: item as any, contents: createContainerContents(item as any), unlocked: isLockbox ? false : true })
-    this.spawnContainer(x, y, item)
-  }
-
-  // Footprint (w,h) of a placed container's collision box, derived from its
-  // rendered sprite so a wider chest gets a wider box — no magic numbers.
-  private containerFootprint(item: string): { w: number; h: number } {
-    const def = ITEMS[item as keyof typeof ITEMS]
-    // Use the texture frame's real dimensions — works for baked (generated)
-    // textures where getSourceImage() may not carry width/height.
-    const frame = this.textures.getFrame(def.sprite)
-    const tw = frame?.width ?? 8
-    const th = frame?.height ?? 8
-    const scale = def.scale
-    const w = tw * scale
-    const h = th * scale
-    return { w, h }
-  }
-
-  private makeCrateObstacle(cx: number, cy: number, item = 'crate') {
-    const { w, h } = this.containerFootprint(item)
-    return {
-      x: cx - w / 2,
-      y: cy - h / 2,
-      w,
-      h,
-      kind: 'crate' as ObstacleKind,
-      originX: cx,
-      originY: cy,
+  private syncTroughs() {
+    const shape = state.placedTroughs.map(t => `${t.x},${t.y},${t.kind}`).join('|')
+    const look = `${shape}#${state.placedTroughs.map(t => t.displayLevel).join(',')}`
+    if (shape !== this.troughShapeSig) {
+      this.troughShapeSig = shape
+      this.rebuildTroughCollision()
     }
-  }
-
-  // Single container spawn used by placement and restore-on-load. Builds the
-  // sprite, open handler, Matter body, and obstacle for a crate or chest,
-  // sizing the body/obstacle to the item's footprint. Pushes nothing to
-  // state.placedCrates — the caller owns that (so placement can roll contents
-  // and restore can reuse the persisted entry).
-  private spawnContainer(x: number, y: number, item: string) {
-    const def = ITEMS[item as keyof typeof ITEMS]
-    const { w, h } = this.containerFootprint(item)
-    const sprite = this.add.sprite(x, y, def.sprite).setScale(def.scale).setDepth(y - 8).setInteractive()
-    this.attachCrateOpenHandler(sprite)
-    this.crateSprites.push(sprite)
-    const phys = CONTAINER_PHYSICS[item] ?? DEFAULT_CONTAINER_PHYSICS
-    const cbody = this.matter.add.rectangle(x, y, w, h, { frictionAir: phys.frictionAir, mass: phys.mass, collisionFilter: { category: CAT_CRATE, mask: CAT_WORLD | CAT_CRATE } })
-    // Lock rotation: the sprite always draws upright, so the body must not spin
-    // (otherwise the rope anchor / constraint pointB drift off the visual box).
-    this.matter.body.setInertia(cbody, Infinity)
-    this.crateBodies.push(cbody)
-    this.obstacles.push(this.makeCrateObstacle(x, y, item))
-  }
-
-  private rollLockboxContents(lockboxType: 'silver_lockbox' | 'gold_lockbox', seed: number): (ItemStack | null)[] {
-    const rng = makeRng(seed)
-    const tools = rollLockboxTools(rng, lockboxType)
-    const side = rollLockboxSideSlots(rng, lockboxType)
-    const contents = createContainerContents(lockboxType)
-    for (let s = 0; s < tools.length && s < contents.length; s++) {
-      const t = tools[s]
-      if (t) contents[s] = { type: t as ItemType, count: 1 }
+    if (look !== this.troughLookSig) {
+      this.troughLookSig = look
+      this.rebuildTroughs()
     }
-    for (let s = 0; s < side.length && (3 + s) < contents.length; s++) {
-      const e = side[s]
-      if (e) contents[3 + s] = { type: e.type as ItemType, count: e.count, rarity: BAR_TYPES.has(e.type as ItemType) ? rollRarity(e.type as ItemType, rng(), LOCKBOX_PURE_QUILL_CHANCE, LOCKBOX_RARE_CHANCE) : undefined }
-    }
-    return contents
-  }
-
-  private tryPlaceCrate(clickX: number, clickY: number): boolean {
-    const slotIdx = state.selectedInventorySlot
-    const stack = state.inventory[slotIdx]
-    if (!stack || (stack.type !== 'crate' && stack.type !== 'chest' && stack.type !== 'silver_lockbox' && stack.type !== 'gold_lockbox')) return false
-    const item = stack.type
-    const dx = clickX - this.player.x
-    const dy = clickY - this.player.y
-  
-    if (dx * dx + dy * dy > CRATE_RANGE * CRATE_RANGE) return false
-
-    const CRATE_GRID = 10
-    const x = Math.round(clickX / CRATE_GRID) * CRATE_GRID
-    const y = Math.round(clickY / CRATE_GRID) * CRATE_GRID
-
-    // refuse if a crate already sits on this exact grid cell
-    if (state.placedCrates.some(c => c.x === x && c.y === y)) return false
-
-    // refuse if inside any plot footprint
-    for (const v of this.plotViews) {
-      if (Math.abs(x - v.x) < PLOT_SIZE / 2 && Math.abs(y - v.y) < PLOT_SIZE / 2) return false
-    }
-    // refuse if inside any world structure footprint (~32px square)
-    for (const s of state.worldStructures) {
-      if (Math.abs(x - s.x) < 32 && Math.abs(y - s.y) < 32) return false
-    }
-    // refuse if the container would overlap ANY existing obstacle (no interlock)
-    const newObs = this.makeCrateObstacle(x, y, item)
-    for (const o of this.obstacles) {
-      if (boxOverlap(newObs.x, newObs.y, newObs.w, newObs.h, o.x, o.y, o.w, o.h)) return false
-    }
-    // refuse if it would overlap any honse body
-    for (const h of state.honses) {
-      const b = getHonseBodyAABB(h)
-      if (boxOverlap(newObs.x, newObs.y, newObs.w, newObs.h, b.x, b.y, b.w, b.h)) return false
-    }
-
-    const isLockbox = item === 'silver_lockbox' || item === 'gold_lockbox'
-    // A lockbox placed from a stack that carries its own state is the SAME box:
-    // reuse its stored contents and unlocked flag instead of rolling fresh. A
-    // brand-new lockbox (no carried state) starts locked with rolled contents.
-    const contents = isLockbox
-      ? (stack.contents ?? this.rollLockboxContents(item as 'silver_lockbox' | 'gold_lockbox', state.worldSeed + state.lockboxRollSeq++))
-      : createContainerContents(item)
-    const unlocked = isLockbox ? (stack.unlocked ?? false) : true
-    state.placedCrates.push({ x, y, item, contents, unlocked })
-    this.spawnContainer(x, y, item)
-    this.logPlacement(item, x, y)
-
-    stack.count -= 1
-    if (stack.count <= 0) state.inventory[slotIdx] = null
-    this.registry.events.emit('inventory-changed')
-    return true
-  }
-
-  private tryPlaceDecor(clickX: number, clickY: number): boolean {
-    const slotIdx = state.selectedInventorySlot
-    const stack = state.inventory[slotIdx]
-    if (!stack || !isDecorType(stack.type)) return false
-    this.placeDecorFixed(stack.type, clickX, clickY)
-    this.logPlacement(stack.type, clickX, clickY)
-    stack.count -= 1
-    if (stack.count <= 0) state.inventory[slotIdx] = null
-    this.registry.events.emit('inventory-changed')
-    return true
-  }
-
-  private tryPlacePlank(clickX: number, clickY: number): boolean {
-    const slotIdx = state.selectedInventorySlot
-    const stack = state.inventory[slotIdx]
-    if (!stack || (stack.type !== 'plank' && stack.type !== 'flagstone' && stack.type !== 'sandstone')) return false
-    const dx = clickX - this.player.x
-    const dy = clickY - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
-    const T = WOOD_TILE
-    const wb = state.worldBounds
-    const wx = Math.floor((clickX - wb.minX) / T) * T + wb.minX + T / 2
-    const wy = Math.floor((clickY - wb.minY) / T) * T + wb.minY + T / 2
-    if (state.terrainAt(wx, wy) === Terrain.Water) return false
-    if (state.woodAt(wx, wy)) return false
-    state.setWoodAt(wx, wy, stack.type === 'sandstone' ? 3 : stack.type === 'flagstone' ? 2 : 1)
-    this.chunkTerrain.markTileDirty(wx, wy)
-    stack.count -= 1
-    if (stack.count <= 0) state.inventory[slotIdx] = null
-    this.registry.events.emit('inventory-changed')
-    return true
-  }
-
-  private tryPlaceTrough(clickX: number, clickY: number, kind: TroughKind): boolean {
-    const slotIdx = state.selectedInventorySlot
-    const stack = state.inventory[slotIdx]
-    if (!stack || stack.type !== kind) return false
-    const dx = clickX - this.player.x
-    const dy = clickY - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
-    const T = WOOD_TILE
-    const wb = state.worldBounds
-    const x = Math.floor((clickX - wb.minX) / T) * T + wb.minX + T / 2
-    const y = Math.floor((clickY - wb.minY) / T) * T + wb.minY + T / 2
-    if (state.placedTroughs.some(t => t.x === x && t.y === y)) return false
-    const newObs = this.makeTroughObstacle(x, y)
-    for (const o of this.obstacles) {
-      if (o.kind === 'trough') continue
-      if (boxOverlap(newObs.x, newObs.y, newObs.w, newObs.h, o.x, o.y, o.w, o.h)) return false
-    }
-    const half = Overworld.PLAYER_HALF
-    if (boxOverlap(newObs.x, newObs.y, newObs.w, newObs.h,
-      this.player.x - half, this.player.y - half, half * 2, half * 2)) return false
-    for (const h of state.honses) {
-      const b = getHonseBodyAABB(h)
-      if (boxOverlap(newObs.x, newObs.y, newObs.w, newObs.h, b.x, b.y, b.w, b.h)) return false
-    }
-    state.placedTroughs.push({ x, y, kind, fill: TROUGH_PER_TILE_CAP[kind], displayLevel: TROUGH_FILL_LEVELS })
-    this.rebuildTroughCollision()
-    this.rebuildTroughs()
-    this.logPlacement(kind, x, y)
-    stack.count -= 1
-    if (stack.count <= 0) state.inventory[slotIdx] = null
-    this.registry.events.emit('inventory-changed')
-    return true
-  }
-
-  private tryDestroyTrough(clickX: number, clickY: number): boolean {
-    const dx = clickX - this.player.x
-    const dy = clickY - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
-    const T = WOOD_TILE
-    const wb = state.worldBounds
-    const x = Math.floor((clickX - wb.minX) / T) * T + wb.minX + T / 2
-    const y = Math.floor((clickY - wb.minY) / T) * T + wb.minY + T / 2
-    const i = state.placedTroughs.findIndex(t => t.x === x && t.y === y)
-    if (i < 0) return false
-    const tile = state.placedTroughs[i]
-    const wasFull = tile.displayLevel >= TROUGH_FILL_LEVELS
-    state.placedTroughs.splice(i, 1)
-    this.rebuildTroughCollision()
-    this.rebuildTroughs()
-    if (wasFull) this.dropStack(x, y, { type: tile.kind, count: 1 })
-    return true
   }
 
   private rebuildTroughs() {
     for (const c of this.placedTroughContainers.values()) c.destroy(true)
     this.placedTroughContainers.clear()
     const T = WOOD_TILE
-    const hasKind = (cx: number, cy: number, kind: TroughKind) =>
-      state.placedTroughs.some(t => t.x === cx && t.y === cy && t.kind === kind)
-
-    const levelByKey = new Map<string, number>()
-    for (const t of state.placedTroughs) {
-      const key = `${t.x},${t.y}|${t.kind}`
-      if (levelByKey.has(key)) continue
-      const group = getTroughGroup(state.placedTroughs, t.x, t.y, t.kind, T)
-      const computed = computeTroughFillLevel(group)
-      for (const g of group) {
-        if (computed < g.displayLevel) g.displayLevel = computed
-        levelByKey.set(`${g.x},${g.y}|${g.kind}`, g.displayLevel)
-      }
-    }
-
     for (const t of state.placedTroughs) {
       const { x, y, kind } = t
-      const level = levelByKey.get(`${x},${y}|${kind}`) ?? 0
-      const scale = ITEMS[kind].scale
+      const has = (cx: number, cy: number) => hasTroughAt(cx, cy, kind)
       const container = this.add.container(0, 0).setDepth(y - 28)
       this.placedTroughContainers.set(`${x},${y}`, container)
-      const variant = pickTroughVariantKey((cx, cy) => hasKind(cx, cy, kind), x, y, T)
-      const tex = troughSpriteKey(kind, variant, level)
-      container.add(this.add.sprite(x, y, tex).setScale(scale))
-    }
-    for (const t of state.placedTroughs) {
-      const { x, y, kind } = t
-      const level = levelByKey.get(`${x},${y}|${kind}`) ?? 0
-      if (level !== TROUGH_FILL_LEVELS) continue
+      const tex = troughSpriteKey(kind, pickTroughVariantKey(has, x, y, T), t.displayLevel)
+      container.add(this.add.sprite(x, y, tex).setScale(ITEMS[kind].scale))
+      if (t.displayLevel !== TROUGH_FILL_LEVELS) continue
       const seamColor = Phaser.Display.Color.HexStringToColor(TROUGH_PALETTES[kind].seamColor).color
       const rects = this.add.container(0, 0).setDepth(y - 27)
       this.placedTroughContainers.set(`r${x},${y}`, rects)
-      for (const s of this.troughSeams(x, y, kind)) {
-        rects.add(this.add.rectangle(s.cx, s.cy, s.w, s.h, seamColor))
-      }
+      for (const seam of troughSeams(x, y, has)) rects.add(this.add.rectangle(seam.cx, seam.cy, seam.w, seam.h, seamColor))
     }
-  }
-
-  private tryPickupWood(clickX: number, clickY: number): boolean {
-    const dx = clickX - this.player.x
-    const dy = clickY - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
-    const T = WOOD_TILE
-    const wb = state.worldBounds
-    const wx = Math.floor((clickX - wb.minX) / T) * T + wb.minX + T / 2
-    const wy = Math.floor((clickY - wb.minY) / T) * T + wb.minY + T / 2
-    const wv = state.woodAt(wx, wy)
-    if (!wv) return false
-    state.setWoodAt(wx, wy, 0)
-    this.chunkTerrain.markTileDirty(wx, wy)
-    this.dropStack(wx, wy, { type: wv === 3 ? 'sandstone' : wv === 2 ? 'flagstone' : 'plank', count: 1 })
-    return true
   }
 
   private canDestroyWood(worldX: number, worldY: number): boolean {
     const dx = worldX - this.player.x
     const dy = worldY - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
-    const T = WOOD_TILE
-    const wb = state.worldBounds
-    const wx = Math.floor((worldX - wb.minX) / T) * T + wb.minX + T / 2
-    const wy = Math.floor((worldY - wb.minY) / T) * T + wb.minY + T / 2
-    return state.woodAt(wx, wy) > 0
+    return dx * dx + dy * dy <= TOOL_RANGE * TOOL_RANGE && hasFloorAt(worldX, worldY)
   }
 
-  private makeGateObstacle(g: { x: number; y: number; vertical: boolean; open: boolean; swingX: number; swingY: number }) {
-    if (!g.open) {
-      const W = g.vertical ? 6 : 16
-      const H = g.vertical ? 16 : 6
-      return { x: g.x - W / 2, y: g.y - H / 2, w: W, h: H, kind: 'gate' as ObstacleKind, originX: g.x, originY: g.y }
-    }
-    if (g.vertical) {
-      const W = 16, H = 6
-      const cx = g.x + g.swingX * 10, cy = g.y + g.swingY * 11
-      return { x: cx - W / 2, y: cy - H / 2, w: W, h: H, kind: 'gate' as ObstacleKind, originX: g.x, originY: g.y }
-    } else {
-      const W = 6, H = 16
-      const cx = g.x + g.swingX * 11, cy = g.y + g.swingY * 11
-      return { x: cx - W / 2, y: cy - H / 2, w: W, h: H, kind: 'gate' as ObstacleKind, originX: g.x, originY: g.y }
-    }
+  private onCratePointerDown(p: Phaser.Input.Pointer) {
+    if (!p.leftButtonDown()) return
+    const ui = this.scene.get('UI') as UI
+    if (ui.isDialogueOpen()) return
+    dispatchClick(this.clickHandlers, this.resolveOverworldAction(p.worldX, p.worldY), p.worldX, p.worldY)
   }
 
-  private gateSpriteTex(g: { vertical: boolean; open: boolean }): string {
-    if (!g.open) return g.vertical ? 'fence_gate_open' : 'item_fence_gate'
-    return g.vertical ? 'item_fence_gate' : 'fence_gate_open'
-  }
-
-  private gateSpritePos(g: { x: number; y: number; vertical: boolean; open: boolean; swingX: number; swingY: number }): { sx: number; sy: number; flip: boolean } {
-    if (!g.open) return { sx: g.x, sy: g.y, flip: false }
-    if (g.vertical) {
-      return { sx: g.x + g.swingX * 10, sy: g.y + g.swingY * 11, flip: false }
-    } else {
-      return { sx: g.x + g.swingX * 11, sy: g.y + g.swingY * 11, flip: false }
-    }
-  }
-
-  private tryPlaceGate(clickX: number, clickY: number): boolean {
-    const slotIdx = state.selectedInventorySlot
-    const stack = state.inventory[slotIdx]
-    if (!stack || stack.type !== 'fence_gate') return false
-    const dx = clickX - this.player.x
-    const dy = clickY - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
-    const GATE_GRID = 10
-    const x = Math.round(clickX / GATE_GRID) * GATE_GRID
-    const y = Math.round(clickY / GATE_GRID) * GATE_GRID
-    const key = `${x},${y}`
-    if (this.placedGateSprites.has(key)) return false
-    for (const v of this.plotViews) {
-      if (Math.abs(x - v.x) < PLOT_SIZE / 2 && Math.abs(y - v.y) < PLOT_SIZE / 2) return false
-    }
-    for (const s of state.worldStructures) {
-      if (Math.abs(x - s.x) < 32 && Math.abs(y - s.y) < 32) return false
-    }
-
-    const checkObs = { x: x - 8, y: y - 3, w: 16, h: 6, kind: 'gate' as ObstacleKind, originX: x, originY: y }
-    for (const o of this.obstacles) {
-      if (o.kind === 'gate' || o.kind === 'post') continue
-      if (boxOverlap(checkObs.x, checkObs.y, checkObs.w, checkObs.h, o.x, o.y, o.w, o.h)) return false
-    }
-    const half = Overworld.PLAYER_HALF
-    if (boxOverlap(checkObs.x, checkObs.y, checkObs.w, checkObs.h,
-      this.player.x - half, this.player.y - half, half * 2, half * 2)) return false
-
-    const vertical = this.isVerticalGate(x, y)
-    const entry = { x, y, vertical, open: false, swingX: 0, swingY: 0 }
-    const obs = this.makeGateObstacle(entry)
-
-    state.placedGates.push(entry)
-    const tex = this.gateSpriteTex(entry)
-    const sprite = this.add.sprite(x, y, tex).setScale(2).setDepth(y - 8)
-    this.placedGateSprites.set(key, sprite)
-    this.obstacles.push(obs)
-    this.placedGateBodies.set(key, this.addBlocker(obs))
-    this.refreshGateNeighbors(x, y)
-    stack.count -= 1
-    if (stack.count <= 0) state.inventory[slotIdx] = null
-    this.registry.events.emit('inventory-changed')
-    return true
-  }
-
-  private destroyGateAt(idx: number): boolean {
-    if (idx < 0 || idx >= state.placedGates.length) return false
-    const g = state.placedGates[idx]
-    const key = `${g.x},${g.y}`
-    const sprite = this.placedGateSprites.get(key)
-    if (sprite) sprite.destroy()
-    this.placedGateSprites.delete(key)
-    const body = this.placedGateBodies.get(key)
-    if (body) this.matter.world.remove(body)
-    this.placedGateBodies.delete(key)
-    const obsIdx = this.obstacles.findIndex(
-      o => o.kind === 'gate' && o.originX === g.x && o.originY === g.y,
-    )
-    if (obsIdx !== -1) this.obstacles.splice(obsIdx, 1)
-    state.placedGates.splice(idx, 1)
-    this.refreshGateNeighbors(g.x, g.y)
-    this.spawnParticles(g.x, g.y, spriteColors('item_fence_gate'))
-    this.dropStack(g.x, g.y, { type: 'fence_gate', count: 1 })
-    return true
-  }
-
-  private tryAxeGate(clickX: number, clickY: number): boolean {
-    const idx = this.canDestroyGate(clickX, clickY)
-    if (idx === null) return false
-    return this.destroyGateAt(idx)
-  }
-
-  private canDestroyGate(wx: number, wy: number): number | null {
-    const dx = wx - this.player.x
-    const dy = wy - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return null
-    const hitSq = 18 * 18
-    let best: number | null = null
-    let bestDist = Infinity
-    for (let i = 0; i < state.placedGates.length; i++) {
-      const g = state.placedGates[i]
-      const gdx = wx - g.x
-      const gdy = wy - g.y
-      const d = gdx * gdx + gdy * gdy
-      if (d <= hitSq && d < bestDist) { best = i; bestDist = d }
-    }
-    return best
-  }
-
-  private canToggleGate(wx: number, wy: number): number | null {
-    const dx = wx - this.player.x
-    const dy = wy - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return null
-    const hitSq = 18 * 18
-    let best: number | null = null
-    let bestDist = Infinity
-    for (let i = 0; i < state.placedGates.length; i++) {
-      const g = state.placedGates[i]
-      const gdx = wx - g.x
-      const gdy = wy - g.y
-      const d = gdx * gdx + gdy * gdy
-      if (d <= hitSq && d < bestDist) { best = i; bestDist = d }
-    }
-    return best
-  }
-
-  private toggleGate(clickX: number, clickY: number): boolean {
-    const idx = this.canToggleGate(clickX, clickY)
-    if (idx === null) return false
-    const g = state.placedGates[idx]
-    const key = `${g.x},${g.y}`
-    g.open = !g.open
-
-    if (g.open) {
-      if (g.vertical) {
-        const bottom = this.isBottomHinge(g.x, g.y)
-        const top = this.placedGateSprites.has(`${g.x},${g.y + 10}`) || this.placedGateSprites.has(`${g.x},${g.y + 20}`)
-        if (bottom) {
-          g.swingY = 1
-        } else if (top) {
-          g.swingY = -1
-        } else {
-          g.swingY = this.player.y > g.y ? -1 : 1
-        }
-        g.swingX = this.player.x > g.x ? -1 : 1
-      } else {
-        const right = this.isRightHinge(g.x, g.y)
-        const left = this.placedGateSprites.has(`${g.x + 10},${g.y}`) || this.placedGateSprites.has(`${g.x + 20},${g.y}`)
-        if (right) {
-          g.swingX = 1
-        } else if (left) {
-          g.swingX = -1
-        } else {
-          g.swingX = this.player.x > g.x ? -1 : 1
-        }
-        g.swingY = this.player.y > g.y ? -1 : 1
-      }
-    } else {
-      g.swingX = 0
-      g.swingY = 0
-    }
-
-    const pos = this.gateSpritePos(g)
-    const tex = this.gateSpriteTex(g)
-    const sprite = this.placedGateSprites.get(key)
-    if (sprite) {
-      sprite.setTexture(tex)
-      sprite.setPosition(pos.sx, pos.sy)
-      sprite.setFlipX(pos.flip)
-      sprite.setDepth(g.y - 8)
-    }
-
-    const obsIdx = this.obstacles.findIndex(
-      o => o.kind === 'gate' && o.originX === g.x && o.originY === g.y,
-    )
-    if (obsIdx !== -1) this.obstacles.splice(obsIdx, 1)
-    const oldBody = this.placedGateBodies.get(key)
-    if (oldBody) this.matter.world.remove(oldBody)
-
-    const obs = this.makeGateObstacle(g)
-    this.obstacles.push(obs)
-    this.placedGateBodies.set(key, this.addBlocker(obs))
-    return true
-  }
-
-  private isVerticalGate(x: number, y: number): boolean {
-    const above = this.placedGateSprites.has(`${x},${y - 10}`) || this.placedPostKeys.has(`${x},${y - 10}`)
-    const below = this.placedGateSprites.has(`${x},${y + 10}`) || this.placedPostKeys.has(`${x},${y + 10}`)
-    return above || below
-  }
-
-  private isRightHinge(x: number, y: number): boolean {
-    return this.placedGateSprites.has(`${x - 10},${y}`) || this.placedGateSprites.has(`${x - 20},${y}`)
-  }
-
-  private isBottomHinge(x: number, y: number): boolean {
-    return this.placedGateSprites.has(`${x},${y - 10}`) || this.placedGateSprites.has(`${x},${y - 20}`)
-  }
-
-  private setGateOrientation(g: { x: number; y: number; vertical: boolean; open: boolean; swingX: number; swingY: number }, vertical: boolean) {
-    if (g.vertical === vertical) return
-    g.vertical = vertical
-    g.open = false
-    const key = `${g.x},${g.y}`
-    const tex = this.gateSpriteTex(g)
-    const sprite = this.placedGateSprites.get(key)
-    if (sprite) {
-      sprite.setTexture(tex)
-      sprite.setPosition(g.x, g.y)
-      sprite.setFlipX(false)
-    }
-
-    const obsIdx = this.obstacles.findIndex(
-      o => o.kind === 'gate' && o.originX === g.x && o.originY === g.y,
-    )
-    if (obsIdx !== -1) this.obstacles.splice(obsIdx, 1)
-    const oldBody = this.placedGateBodies.get(key)
-    if (oldBody) this.matter.world.remove(oldBody)
-
-    const obs = this.makeGateObstacle(g)
-    this.obstacles.push(obs)
-    this.placedGateBodies.set(key, this.addBlocker(obs))
-  }
-
-  private refreshGateNeighbors(x: number, y: number) {
-    const neighbors = [`${x},${y - 10}`, `${x},${y + 10}`, `${x - 10},${y}`, `${x + 10},${y}`]
-    for (const nk of neighbors) {
-      const spr = this.placedGateSprites.get(nk)
-      if (!spr) continue
-      const [nx, ny] = nk.split(',').map(Number)
-      const entry = state.placedGates.find(g => g.x === nx && g.y === ny)
-      if (!entry) continue
-      this.setGateOrientation(entry, this.isVerticalGate(nx, ny))
-    }
-  }
-
-  private attachCrateOpenHandler(sprite: Phaser.GameObjects.Sprite) {
-    sprite.on('pointerdown', (p: Phaser.Input.Pointer) => {
-      if (!p.leftButtonDown()) return
-      const ui = this.scene.get('UI') as UI
-      if (ui.isDialogueOpen()) return
-      const action = this.resolveOverworldAction(p.worldX, p.worldY)
-      if (!action) return
-      if (action.kind === 'destroy-crate') {
-        this.destroyCrateAt(action.targetIndex)
-        return
-      }
-      if (action.kind === 'open-crate') {
-        this.tryOpenCrate(sprite.x, sprite.y)
-        return
-      }
-    })
-  }
-
-  private tryOpenCrate(x: number, y: number, hitRadius = 16): boolean {
+  private tryOpenCrate(id: EntityId): boolean {
     const ui = this.scene.get('UI') as UI
     if (ui.isCrateOpen()) return false
-    const hitSq = hitRadius * hitRadius
-    let best = -1
-    let bestDistSq = hitSq
-    for (let i = 0; i < state.placedCrates.length; i++) {
-      const c = state.placedCrates[i]
-      const dx = x - c.x
-      const dy = y - c.y
-      const dSq = dx * dx + dy * dy
-      if (dSq <= bestDistSq) {
-        bestDistSq = dSq
-        best = i
-      }
-    }
-    if (best < 0) return false
-    const c = state.placedCrates[best]
+    const c = this.crates.get(id)
+    if (!c) return false
     const pdx = c.x - this.player.x
     const pdy = c.y - this.player.y
     if (pdx * pdx + pdy * pdy > CRATE_RANGE * CRATE_RANGE) return false
-
-    this.registry.events.emit('open-crate', best)
+    this.registry.events.emit('open-crate', id)
     return true
   }
 
@@ -4422,34 +2396,15 @@ export class Overworld extends Phaser.Scene {
     this.add.sprite(x, y, sprite).setScale(scale).setDepth(depth ?? y)
   }
 
-  private placeSolidDecor(type: DecorType, x: number, y: number) {
-    const def = DECOR[type]
-    this.placeNonEnterable(x, y, def.sprite, ITEMS[type].scale, false, undefined, def.hitbox)
-  }
-
-  private placeNonEnterable(x: number, y: number, sprite: string, scale: number, flipX = false, tint?: number, footprint?: { w: number; h: number; dy: number }) {
+  private placeNonEnterable(x: number, y: number, sprite: string, scale: number, flipX = false, tint?: number) {
     const spr = this.add.sprite(x, y, sprite).setScale(scale).setDepth(y + 8)
     if (flipX) spr.setFlipX(true)
     if (tint !== undefined) spr.setTint(tint)
-    const obs = footprint
-      ? { x: x - footprint.w / 2, y: y + footprint.dy, w: footprint.w, h: footprint.h, kind: 'solid' as ObstacleKind }
-      : { x: x - 16, y: y, w: 28, h: 20, kind: 'solid' as ObstacleKind }
+    const obs = { x: x - 16, y: y, w: 28, h: 20, kind: 'solid' as ObstacleKind }
     this.obstacles.push(obs)
     this.addBlocker(obs)
   }
 
-  private placeDecorFixed(type: DecorType, x: number, y: number) {
-    const def = DECOR[type]
-    if (def.solid) {
-      this.placeNonEnterable(x, y, def.sprite, ITEMS[type].scale, false, undefined, def.hitbox)
-    } else {
-      this.add.sprite(x, y, def.sprite).setScale(ITEMS[type].scale).setDepth(y + 8)
-    }
-  }
-
-  // Place a roofed (occupied, non-enterable) house with seeded colors: a gray
-  // roof whose tint varies per instance, and a muted wall color. Bakes a unique
-  // recolored texture so the two regions are truly independent (not a flat tint).
   private rollHouseColors(seed: number) {
     const rng = makeRng(seed >>> 0)
     const roofHue = rng()
@@ -4461,16 +2416,13 @@ export class Overworld extends Phaser.Scene {
   }
 
   private placeRoofedHouse(x: number, y: number, scale: number, colorSeed?: number, double = false) {
-    const { roofMain, roofStripe, wall } = this.rollHouseColors(colorSeed ?? (state.worldSeed + x * 71 + y * 31))
+    const { roofMain, roofStripe, wall } = this.rollHouseColors(colorSeed ?? positionSeed(SEED_SALT.houseColors, x, y))
     const key = `${double ? 'house_roof_double' : 'house_roof'}_${x}_${y}`
     const sprite = recolorHouseRoof(roofMain, roofStripe, wall, double ? HOUSE_ROOF_DOUBLE : undefined)
     spriteToTexture(this, key, sprite)
 
-    const spr = this.add.sprite(x, y, key).setScale(scale).setDepth(y + 8)
+    this.add.sprite(x, y, key).setScale(scale).setDepth(y + 8)
     this.roofedHousePositions.push({ x, y })
-    // box grows upward from a fixed base line so changing h extends the top edge,
-    // not the bottom — the house footprint stays planted on the ground. The
-    // double house is twice as wide, so its footprint widens to match.
     const h = 38
     const halfW = double ? 36 : 18
     const baseY = y + 20
@@ -4479,10 +2431,6 @@ export class Overworld extends Phaser.Scene {
     this.addBlocker(obs)
   }
 
-  // Walk a trail centerline and convert grass terrain cells within halfWidth of
-  // the line to PathDirt, so trails wear a sandy track through grass. Steps
-  // along each segment (centerline samples are sparse) so the track is
-  // continuous, not dotted. Only grass changes — salt/water are left as-is.
   private stampPathDirt(centerline: { x: number; y: number }[], halfWidth: number) {
     const T = TERRAIN_TILE
     const stampDisc = (px: number, py: number) => {
@@ -4510,25 +2458,13 @@ export class Overworld extends Phaser.Scene {
     }
   }
 
-  // Paints a straight line of PathDirt tiles from a to b, `widthTiles` wide,
-  // centered on the line. No drift, no rounded ends — fills exactly the tiles
-  // between the two points. Only grass converts.
-  // CANONICAL TWO-POINT CONNECTOR. This is the ONLY helper used to connect two
-  // points with a dirt path. Do not add another path/trail/line helper for this
-  // job, and do not reach for buildPath/buildTrail (those scatter pebble decor,
-  // not terrain) — use this. Paints a straight PathDirt line from a to b,
-  // widthTiles wide, converting Grass tiles only.
   private paintDirtLine(a: { x: number; y: number }, b: { x: number; y: number }, widthTiles: number, target: Terrain = Terrain.PathDirt) {
     const T = TERRAIN_TILE
     const dist = Math.hypot(b.x - a.x, b.y - a.y)
     const steps = Math.max(1, Math.ceil(dist / T))
-    // perpendicular unit direction, for the width offset
     const dx = b.x - a.x, dy = b.y - a.y
     const len = Math.max(1, dist)
     const px = -dy / len, py = dx / len
-    // Place widthTiles tiles straddling the centerline: odd widths sit centered
-    // (offset 0 included), even widths straddle with no center tile. So width 1
-    // stays a single centered tile and width 2 is a true two-tile band.
     const wOffset = (widthTiles - 1) / 2
     for (let s = 0; s <= steps; s++) {
       const t = s / steps
@@ -4544,8 +2480,6 @@ export class Overworld extends Phaser.Scene {
     }
   }
 
-  // Fills every tile in the rectangle (x1,y1)-(x2,y2) with PathDirt. Corners in
-  // any order. Only grass converts.
   private paintDirtRect(x1: number, y1: number, x2: number, y2: number, target: Terrain = Terrain.PathDirt) {
     const T = TERRAIN_TILE
     const minX = Math.min(x1, x2), maxX = Math.max(x1, x2)
@@ -4567,49 +2501,33 @@ export class Overworld extends Phaser.Scene {
     return `#${f(0)}${f(8)}${f(4)}`
   }
 
-  // appended to state.worldStructures (so the world-structures render loop
-  // draws them, gives them a building obstacle, and the door/interior wiring
-  // makes them enterable — all reused, no new machinery), each carrying its
-  // own loot list. Decor buildings get sprite + collision only (sealed husks).
-  //
-  // MUST be called before the world-structures render loop in create(), so the
-  // appended walkable buildings actually render, and before the tree scatter,
-  // so trees see the buildings' footprints as obstacles. Exclusions are per-
-  // building (the building's own footprint via the render loop / placeNon-
-  // Enterable), not a big per-site keep-out — so trees can grow between and
-  // beside the buildings, which reads as natural reclaimed-frontier.
   private static SETTLEMENT_TINTS = [
     0x8B7355, 0x9B8268, 0x7A6248, 0xA08862, 0x8B7B5E,
     0x947A55, 0x82704F, 0x8B7355, 0x9B8B7A, 0x6E5C40,
     0x888888, 0x7088A0, 0x6B7A6B, 0x6E7B8B, 0x8B8178,
   ]
 
-  // Long houses stay brown. The pool is weighted heavily toward true browns
-  // (40 of them across neutral/red/gold/dark/tan/dusty/warm/mid) so most rolls
-  // land brown; the tinted casts and off-whites are the minority spice.
   private static LONG_HOUSE_TINTS = [
-    0x946248, 0x986046, 0x8C5E4A, 0xA06A4E, 0x82543C,  // reddish brown
-    0x8A7044, 0x907842, 0x82683E, 0x9C8250, 0x766038,  // golden brown
-    // --- BROWNS (the bulk; weighted so most rolls land here) ---
-    0x8A6A4A, 0x7E6248, 0x8C7254, 0x9A7A58, 0x6E5640,  // neutral brown
-    0x946248, 0x986046, 0x8C5E4A, 0xA06A4E, 0x82543C,  // reddish brown
-    0x8A7044, 0x907842, 0x82683E, 0x9C8250, 0x766038,  // golden brown
-    0x5A4632, 0x6E5238, 0x4E3C2A, 0x7A5C40, 0x614A34,  // dark / deep brown
-    0xB0906A, 0xA88A60, 0xBC9C74, 0xA6885C, 0xC4A47C,  // light / tan brown
-    0x8A7058, 0x96785E, 0x7E664E, 0x9E8064, 0x726052,  // dusty / muted brown
-    0x7E5E42, 0x885A3E, 0x90704C, 0x6E5238, 0xA47C54,  // extra warm browns
-    0x6A5440, 0x7C6248, 0x846A4E, 0x5E4A36, 0x98785A,  // extra mid browns
-    // --- TINTED CASTS (minority spice) ---
-    0x76704C, 0x72744A, 0x7C7850,                       // olive / green brown
-    0x5E6A70, 0x586670, 0x647078,                       // cool / blue brown
-    0x5E5E70, 0x645E72, 0x585468,                       // purple brown
-    0x8A5E64, 0x946068, 0x80565E,                       // rose / pink brown
+    0x946248, 0x986046, 0x8C5E4A, 0xA06A4E, 0x82543C,
+    0x8A7044, 0x907842, 0x82683E, 0x9C8250, 0x766038,
+    0x8A6A4A, 0x7E6248, 0x8C7254, 0x9A7A58, 0x6E5640,
+    0x946248, 0x986046, 0x8C5E4A, 0xA06A4E, 0x82543C,
+    0x8A7044, 0x907842, 0x82683E, 0x9C8250, 0x766038,
+    0x5A4632, 0x6E5238, 0x4E3C2A, 0x7A5C40, 0x614A34,
+    0xB0906A, 0xA88A60, 0xBC9C74, 0xA6885C, 0xC4A47C,
+    0x8A7058, 0x96785E, 0x7E664E, 0x9E8064, 0x726052,
+    0x7E5E42, 0x885A3E, 0x90704C, 0x6E5238, 0xA47C54,
+    0x6A5440, 0x7C6248, 0x846A4E, 0x5E4A36, 0x98785A,
+    0x76704C, 0x72744A, 0x7C7850,
+    0x5E6A70, 0x586670, 0x647078,
+    0x5E5E70, 0x645E72, 0x585468,
+    0x8A5E64, 0x946068, 0x80565E,
   ]
 
-  private instantiateSite(site: PlacedSite) {
+  private instantiateSite(site: PlacedSite, freshWorld: boolean) {
     const template = SITE_TEMPLATES[site.templateId]
     if (!template) return
-    const tintRng = makeRng(state.worldSeed + site.x * 31 + site.y * 17)
+    const tintRng = makeRng(positionSeed(SEED_SALT.siteTint, site.x, site.y))
     const tintTypes = template.tintTypes ?? []
     for (const b of template.buildings) {
       const bx = site.x + b.dx
@@ -4621,17 +2539,15 @@ export class Overworld extends Phaser.Scene {
         ? tintPool[Math.floor(tintRng() * tintPool.length)]
         : undefined)
       if (b.walkable) {
+        if (!freshWorld) continue
         state.worldStructures.push({
           type: b.type,
           x: bx,
           y: by,
           flipX: b.flipX,
           tint,
-          loot: b.loot ?? [],
+          banditFree: site.banditFree,
         })
-        // Draw the sprite now. The fixed world structures are drawn by a render
-        // loop early in create(), but sites are instantiated after it, so each
-        // walkable site building draws itself here (same depth/flip/tint rule).
         const def = WORLD_STRUCTURES[b.type]
         const spr = this.add.sprite(bx, by, def.sprite).setScale(def.scale).setDepth(by + 24 - 16)
         if (b.flipX) spr.setFlipX(true)
@@ -4642,9 +2558,6 @@ export class Overworld extends Phaser.Scene {
         this.obstacles.push(obs)
         this.addBlocker(obs)
       } else if (b.type === 'house_roof' || b.type === 'house_roof_double') {
-        // Route houses through placeRoofedHouse so they roll their per-game
-        // color — never draw them as flat sprites (see the structure render
-        // loop's house branch for why).
         this.placeRoofedHouse(bx, by, WORLD_STRUCTURES.house_roof.scale, undefined, b.type === 'house_roof_double')
       } else {
         const def = WORLD_STRUCTURES[b.type]
@@ -4658,15 +2571,15 @@ export class Overworld extends Phaser.Scene {
     }
     if (template.deadTravelers) {
       for (const dt of template.deadTravelers) {
-        const wx = site.x + dt.dx
-        const wy = site.y + dt.dy
-        state.deadTravelers.push({ x: wx, y: wy, header: dt.header, text: dt.text, sprite: dt.sprite })
-        this.deadTravelerSprites.push(this.add.sprite(wx, wy, dt.sprite).setScale(2).setDepth(wy))
+        const x = site.x + dt.dx
+        const y = site.y + dt.dy
+        this.siteDeadTravelers.push({ x, y, header: dt.header, text: dt.text, sprite: dt.sprite })
+        this.add.sprite(x, y, dt.sprite).setScale(2).setDepth(y)
       }
     }
-    if (template.solidDecor) {
-      for (const d of template.solidDecor) {
-        this.placeSolidDecor(d.type, site.x + d.dx, site.y + d.dy)
+    if (freshWorld && template.containers) {
+      for (const c of template.containers) {
+        this.crates.place(site.x + c.dx, site.y + c.dy, c.type, createContainerContents(c.type), true)
       }
     }
     if (template.wells) {
@@ -4674,39 +2587,30 @@ export class Overworld extends Phaser.Scene {
         const wx = site.x + wlDef.dx
         const wy = site.y + wlDef.dy
         if (wlDef.dry) {
-          // dry well — pure decor with collision
           this.placeNonEnterable(wx, wy, 'dry_well', 3)
-        } else {
-          // working well — sprite only (no collision so the player can walk
-          // onto its door zone) plus a worldWells entry that ticks water
-          this.add.sprite(wx, wy, 'well').setScale(3).setDepth(wy + 8)
+        } else if (freshWorld) {
           state.worldWells.push({ x: wx, y: wy, water: 0, lastTickAt: state.gameTime })
         }
       }
     }
-    if (template.posts) {
-      const G = Overworld.POST_GRID
+    if (freshWorld && template.posts) {
       for (const p of template.posts) {
-        const px = Math.round((site.x + p.dx) / G) * G
-        const py = Math.round((site.y + p.dy) / G) * G
-        this.placePost(px, py, p.species)
+        const px = Math.round((site.x + p.dx) / POST_GRID) * POST_GRID
+        const py = Math.round((site.y + p.dy) / POST_GRID) * POST_GRID
+        addPost(px, py, p.species)
       }
     }
-    if (template.plots) {
+    if (freshWorld && template.plots) {
       for (const pl of template.plots) {
-        this.createPlotAt(site.x + pl.dx, site.y + pl.dy)
+        pushPlotState(site.x + pl.dx, site.y + pl.dy)
       }
     }
     let pendingPathLine: { x: number; y: number }[] | null = null
     if (template.path) {
-      const rng = makeRng(state.worldSeed + site.x * 7 + site.y * 13)
-      // Where the main trail actually sits at this town's X (varies per seed).
-      // Extend whichever path end faces the trail out to meet it, so the town
-      // path always connects to the trail no matter the perpendicular gap.
+      const rng = makeRng(positionSeed(SEED_SALT.sitePath, site.x, site.y))
       const trailY = trailYAtX(TRAIL_WAYPOINTS, site.x)
       let startY = site.y + template.path.startDy
       let endY = site.y + template.path.endDy
-      // The town is offset to one side of the trail; pull the nearer end to it.
       if (Math.abs(startY - trailY) < Math.abs(endY - trailY)) {
         startY = trailY
       } else {
@@ -4729,7 +2633,7 @@ export class Overworld extends Phaser.Scene {
     }
     if (template.scatterGrass) {
       const sg = template.scatterGrass
-      const grassRng = makeRng(state.worldSeed + site.x * 53 + site.y * 37)
+      const grassRng = makeRng(positionSeed(SEED_SALT.siteGrass, site.x, site.y))
       const T = TERRAIN_TILE
       for (let i = 0; i < sg.count; i++) {
         const angle = grassRng() * Math.PI * 2
@@ -4746,14 +2650,12 @@ export class Overworld extends Phaser.Scene {
         }
       }
     }
-    // Stamp path dirt AFTER scatterGrass so the town path wears through the
-    // freshly-painted grass instead of being painted back over.
     if (pendingPathLine && template.path) {
       this.stampPathDirt(pendingPathLine, Math.max(10, template.path.width / 2 + 4))
     }
     if (template.scatterTrees) {
       const st = template.scatterTrees
-      const treeRng = makeRng(state.worldSeed + site.x * 43 + site.y * 29)
+      const treeRng = makeRng(positionSeed(SEED_SALT.siteTrees, site.x, site.y))
       let placed = 0
       let attempts = 0
       while (placed < st.count && attempts < st.count * 30) {
@@ -4784,14 +2686,10 @@ export class Overworld extends Phaser.Scene {
       }
     }
   }
-  // things relative to the player (e.g. a test tumbleweed just west of them).
   getPlayerPos(): { x: number; y: number } {
     return { x: this.player.x, y: this.player.y }
   }
 
-  // Permanent world expansion: the bounds/terrain resize happens once per world
-  // (saved via state.worldGrown); the strip decor and buried items are scene-
-  // local, so they regenerate deterministically from the seed on every boot.
   private applyPermanentGrows() {
     const fresh = !state.worldGrown
     state.worldGrown = true
@@ -4814,15 +2712,12 @@ export class Overworld extends Phaser.Scene {
         w: direction === 'west' ? added : sim.width,
         h: direction === 'west' ? sim.height : added,
       }
-      const stripSeed = state.worldSeed + Math.floor(strip.x) + Math.floor(strip.y)
-      const decor = generateRegionDecor(strip, stripSeed, ['pebbles', 'grass', 'cow_skull'])
-      this.decorData.push(...decor)
-      const { buried, buriedGems, buriedLockboxes, buriedKeys } = generateRegionBuried(strip, stripSeed + 1)
-      this.buriedItems.push(...buried)
-      this.buriedGems.push(...buriedGems)
-      this.buriedLockboxes.push(...buriedLockboxes)
-      this.buriedKeys.push(...buriedKeys)
+      this.populateStrip(strip)
     }
+    this.refreshWorldBounds()
+  }
+
+  private refreshWorldBounds() {
     const wb = state.worldBounds
     this.cameras.main.setBounds(wb.minX, wb.minY, wb.width, wb.height)
     this.worldBg.setPosition(wb.minX + wb.width / 2, wb.minY + wb.height / 2)
@@ -4832,10 +2727,54 @@ export class Overworld extends Phaser.Scene {
     this.cullDecor()
   }
 
-  // Decor culling: only keep sprites for decor within the camera view + margin.
-  // Called on a throttle from update and once after any growWorld. Scans all
-  // decor data, creates sprites for items entering the view, and destroys
-  // sprites for items leaving. The margin prevents thrashing at screen edges.
+  private scatterByNoise(opts: NoiseScatter, place: (x: number, y: number) => void) {
+    const wb = state.worldBounds
+    const eastX = wb.minX + GRASS_BAND_W
+    const rng = makeRng(opts.seed)
+    const overlapSq = opts.overlap * opts.overlap
+    const blockers = this.getWorldGenBlockers(SCATTER_BLOCKER_RADIUS)
+    const placed: { x: number; y: number }[] = []
+    for (let gy = wb.minY + opts.step / 2; gy < wb.minY + wb.height; gy += opts.step) {
+      for (let gx = wb.minX + opts.step / 2; gx < eastX; gx += opts.step) {
+        const x = gx + (rng() - 0.5) * opts.step
+        const y = gy + (rng() - 0.5) * opts.step
+        const n = layeredNoise(opts.seed, x, y, opts.cell)
+        if (n < opts.floor) continue
+        if (rng() > ((n - opts.floor) / (1 - opts.floor)) * opts.maxProb) continue
+        if (state.terrainAt(x, y) !== Terrain.Grass) continue
+        if (pointToPolylineDist(x, y, opts.road) < SCATTER_ROAD_CLEARANCE) continue
+        if (inRect(x, y, FORT_EAST_NO_SCATTER) || inRect(x, y, FORT_NO_BUILD)) continue
+        if (placed.some(p => (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y) < overlapSq)) continue
+        if (blockers.some(b => (x - b.x) * (x - b.x) + (y - b.y) * (y - b.y) < b.radius * b.radius)) continue
+        if (this.insidePlotFootprint(x, y)) continue
+        if (opts.accept && !opts.accept(x, y)) continue
+        placed.push({ x, y })
+        place(x, y)
+      }
+    }
+  }
+
+  private populateStrip(strip: GenRect) {
+    this.decorData.push(...generateRegionDecor(strip, positionSeed(SEED_SALT.regionDecor, strip.x, strip.y), ['pebbles', 'grass', 'cow_skull']))
+    addBuried(generateRegionBuried(strip, positionSeed(SEED_SALT.regionBuried, strip.x, strip.y)))
+  }
+
+  devGrowWorld(direction: 'west' | 'east' | 'north' | 'south', amount: number): number {
+    const before = { ...state.worldBounds }
+    const added = state.growWorld(direction, amount)
+    if (added <= 0) return 0
+
+    const strip: GenRect =
+      direction === 'east'  ? { x: before.minX + before.width, y: before.minY,                    w: added,        h: before.height } :
+      direction === 'west'  ? { x: before.minX - added,        y: before.minY,                    w: added,        h: before.height } :
+      direction === 'north' ? { x: before.minX,                y: before.minY - added,            w: before.width, h: added } :
+                              { x: before.minX,                y: before.minY + before.height,    w: before.width, h: added }
+
+    this.populateStrip(strip)
+    this.refreshWorldBounds()
+    return added
+  }
+
   private cullDecor() {
     const view = this.cameras.main.worldView
     const m = DECOR_CULL_MARGIN
@@ -4864,29 +2803,56 @@ export class Overworld extends Phaser.Scene {
     const right = view.right + m
     const top = view.y - m
     const bottom = view.bottom + m
+    const has = (x: number, y: number) => this.postKeys.has(postKey(x, y))
     for (const p of state.placedPosts) {
-      const key = `${p.x},${p.y}`
+      const key = postKey(p.x, p.y)
       const inView = p.x >= left && p.x <= right && p.y >= top && p.y <= bottom
       const sprite = this.placedPostSprites.get(key)
       if (inView && !sprite) {
         const species = p.species ?? 'post'
-        const tex = this.resolvePostTexture(p.x, p.y, species)
-        const drawY = species === 'iron_post' ? p.y - 2 : p.y
-        this.placedPostSprites.set(key, this.add.sprite(p.x, drawY, tex).setScale(2).setDepth(p.y - 8))
+        const drawY = species === 'iron_post' ? p.y - IRON_POST_DRAW_DY : p.y
+        const tex = this.postTexture(p, has)
+        const isWallDiag = species === 'wood_wall' && p.diagonal === true
+        const s = this.add.sprite(p.x, drawY, tex).setScale(2).setDepth(p.y - 8)
+        if (isWallDiag) {
+          const baseH = this.textures.getFrame('wood_wall_upright').height
+          s.setOrigin(0.5, 1).setY(drawY + baseH)
+        }
+        this.placedPostSprites.set(key, s)
+        if (p.rail && (p.species ?? 'post') !== 'wood_wall') this.postRailSprites.set(key, this.makePostRail(p))
       } else if (!inView && sprite) {
-        sprite.destroy()
-        this.placedPostSprites.delete(key)
+        this.destroyPostSprites(key)
       }
     }
   }
 
-  // True if (x, y) is within the tree CREATE margin of the current view. Used
-  // by placeTree so a tree placed near the camera at runtime
-  // instantiates immediately instead of waiting for the next cull tick.
   private treeInCullRange(x: number, y: number): boolean {
     const view = this.cameras.main.worldView
     const m = TREE_CULL_MARGIN
     return x >= view.x - m && x <= view.right + m && y >= view.y - m && y <= view.bottom + m
+  }
+
+  isViewReady(): boolean {
+    return this.chunkTerrain.isVisibleBaked()
+  }
+
+  hideForCapture(): () => void {
+    const targets: Phaser.GameObjects.Components.Visible[] = [this.player, this.playerShadow, this.ePrompt]
+    for (const [id, view] of this.plotViews) {
+      if (state.plots.get(id)?.built !== 'empty') continue
+      targets.push(view.square, view.priceTag)
+    }
+    const wasVisible = targets.map(t => t.visible)
+    for (const t of targets) t.setVisible(false)
+    return () => targets.forEach((t, i) => t.setVisible(wasVisible[i]))
+  }
+
+  private cullWorld() {
+    this.cullDecor()
+    this.cullPosts()
+    this.cullTrees()
+    this.cullBushes()
+    this.cullRocks()
   }
 
   private cullTrees() {
@@ -4895,7 +2861,7 @@ export class Overworld extends Phaser.Scene {
     const dm = TREE_CULL_DESTROY_MARGIN
     for (const entry of allTrees()) {
       const key = `${entry.x},${entry.y}`
-      const live = this.matureTreeSprites.has(key) || this.plantedTreeSprites.has(key)
+      const live = this.liveTrees.has(key) || this.plantedTreeSprites.has(key)
       const inCreate = entry.x >= view.x - cm && entry.x <= view.right + cm && entry.y >= view.y - cm && entry.y <= view.bottom + cm
       if (inCreate && !live) {
         this.instantiateTree(entry)
@@ -4908,12 +2874,6 @@ export class Overworld extends Phaser.Scene {
     }
   }
 
-  // Rock formations are spawned once and never moved, but there are hundreds of
-  // them. Rendering every formation's sprites each frame (even far off camera)
-  // was the dominant frame cost. Toggling container visibility lets the WebGL
-  // renderer skip the whole subtree when off screen. Sprites and all per-tile
-  // mining/collision state stay resident, so gameplay is unchanged — only
-  // drawing is gated.
   private cullRocks() {
     const view = this.cameras.main.worldView
     const m = TREE_CULL_MARGIN
@@ -4925,10 +2885,6 @@ export class Overworld extends Phaser.Scene {
       if (container.visible !== inView) container.setVisible(inView)
     }
   }
-
-
-
-
 
   private honseFootprintBlocked(x: number, y: number, species: HonseSpecies = 'honse'): boolean {
     const t = HONSE_TUNING[species]
@@ -4956,9 +2912,6 @@ export class Overworld extends Phaser.Scene {
     return { x, y }
   }
 
-  // Spawn a wild honse at a world position. The position is nudged to the
-  // nearest spot whose body footprint clears all obstacles, so a honse never
-  // spawns inside a rock/tree/building/post/crate.
   spawnHonse(x: number, y: number, tame = false, exact = false, species: HonseSpecies = 'honse', herdId?: number, isLead?: boolean) {
     if (!exact) {
       const spot = this.findFreeHonseSpot(x, y, species)
@@ -4966,75 +2919,109 @@ export class Overworld extends Phaser.Scene {
     }
     const resolvedHerdId = herdId ?? state.nextHerdId++
     const resolvedIsLead = isLead ?? (herdId === undefined)
-    const honse = createHonse(x, y, this.honseRng, state.gameTime, species, resolvedHerdId, resolvedIsLead)
+    const honse = createHonse(sharedState.allocateId(), x, y, worldRoll, state.gameTime, species, resolvedHerdId, resolvedIsLead)
     honse.tame = tame
-    state.honses.push(honse)
-    const spr = this.add.sprite(x, y, honse.sprite).setScale(2).setDepth(y - 8)
-    if (honse.tinted) spr.setTint(honse.tint)
-    this.honseSprites.push(spr)
-    const sh = this.add.sprite(x, y + 12, 'blob_shadow').setOrigin(0.5, 0).setScale(2).setDepth(y - 9).setAlpha(0.22)
-    this.honseShadows.push(sh)
-    const t = HONSE_TUNING[species]
-    this.honseBodies.push(
-      this.matter.add.rectangle(x, y + t.bodyYOffset, t.bodyW, t.bodyH, { inertia: Infinity, frictionAir: 0.05, restitution: 0.6, collisionFilter: { category: CAT_HONSE, mask: 0xFFFFFFFF, group: 0 } } as any)
-    )
+    state.honses.set(honse.id, honse)
+    this.createHonseView(honse)
   }
 
-  // Spawn a coyote at a world position. Creates the entity and its sprite at
-  // matching indices so the per-frame sync loop keeps them paired.
-  spawnCoyote(x: number, y: number) {
-    state.coyotes.push(createCoyote(x, y))
-    this.coyoteSprites.push(
-      this.add.sprite(x, y, 'coyote').setScale(2).setDepth(y - 8)
-    )
+
+
+
+
+  private createHonseView(h: Honse) {
+    const spr = this.add.sprite(h.x, h.y, h.sprite).setScale(2).setDepth(h.y - 8)
+    if (h.tinted) spr.setTint(h.tint)
+    this.honseSprites.set(h.id, spr)
+    this.honseShadows.set(h.id, this.add.sprite(h.x, h.y + 12, 'blob_shadow').setOrigin(0.5, 0).setScale(2).setDepth(h.y - 9).setAlpha(0.22))
+    const t = HONSE_TUNING[h.species]
+    this.honseBodies.set(h.id, this.matter.add.rectangle(h.x, h.y + t.bodyYOffset, t.bodyW, t.bodyH, { inertia: Infinity, frictionAir: 0.05, restitution: 0.6, collisionFilter: { category: CAT_HONSE, mask: 0xFFFFFFFF, group: 0 } } as any))
   }
 
-  private placePost(x: number, y: number, species: 'post' | 'cedar_post' | 'iron_post' | 'wood_wall', forceVertical = false, rotation = 0, isProtected = false) {
-    state.placedPosts.push({ x, y, species, protected: isProtected })
-    this.spawnPostSprite(x, y, species, forceVertical, rotation)
-    const obs = this.makePostObstacle(x, y, species)
-    this.obstacles.push(obs)
-    this.placedPostBodies.set(`${x},${y}`, this.makePostBlocker(x, y, species))
-    this.refreshPostNeighbors(x, y)
+  private createHonseRiderSprites(h: Honse) {
+    const bandit = this.add.sprite(h.x, h.y + MOUNT_SADDLE_Y, 'player').setScale(PLAYER_SCALE).setDepth(h.y - 7)
+    const manacles = outlineIcon(this.add.sprite(h.x, h.y + MOUNT_SADDLE_Y + BANDIT_MANACLE_ICON_DY, 'item_manacles').setScale(OVERWORLD_MANACLE_ICON_SCALE).setDepth(h.y - 6), COLORS.worldBg)
+    this.honseBanditSprites.set(h.id, { bandit, manacles })
   }
 
-  // Places a row of posts from (x1,y1) to (x2,y2), one every `spacing` px.
-  // Skips cells already holding a post so shared box corners aren't doubled.
-  private postLine(x1: number, y1: number, x2: number, y2: number, spacing: number, species: 'post' | 'cedar_post' | 'iron_post' | 'wood_wall', skip?: { x: number; y: number }[], isProtected?: boolean) {
-    const dx = x2 - x1, dy = y2 - y1
-    const steps = Math.max(1, Math.round(Math.hypot(dx, dy) / spacing))
-    const isDiagonal = dx !== 0 && dy !== 0
-    const rotation = isDiagonal ? Math.atan2(dy, dx) - Math.PI / 2 : 0
-    for (let i = 0; i <= steps; i++) {
-      const x = Math.round(x1 + (dx * i) / steps)
-      const y = Math.round(y1 + (dy * i) / steps)
-      if (this.placedPostKeys.has(`${x},${y}`)) continue
-      if (skip && skip.some(s => s.x === x && s.y === y)) continue
-      this.placePost(x, y, species, isDiagonal, rotation, isProtected)
+  private removeHonse(h: Honse) {
+    for (const p of getPlayers().values()) if (p.mounted === h.id) dismountPlayer(p)
+    const rider = state.honseBanditRiders.get(h.id)
+    if (rider) {
+      state.honseBanditRiders.delete(h.id)
+      this.bandits.placeManacled(rider, h.x, h.y)
+    }
+    this.removeHonseView(h.id)
+    state.honses.delete(h.id)
+    if (!h.isLead) return
+    for (const candidate of state.honses.values()) {
+      if (candidate.herdId === h.herdId && !candidate.dying) {
+        candidate.isLead = true
+        return
+      }
     }
   }
 
-  // Closed rectangle of posts. Corners are placed once thanks to postLine's
-  // dedupe. left/right are x bounds, top/bottom are y bounds.
-  private postBox(left: number, top: number, right: number, bottom: number, spacing: number, species: 'post' | 'cedar_post' | 'iron_post' | 'wood_wall', skip?: { x: number; y: number }[], isProtected?: boolean) {
-    this.postLine(left, top, right, top, spacing, species, skip, isProtected)
-    this.postLine(left, bottom, right, bottom, spacing, species, skip, isProtected)
-    this.postLine(left, top, left, bottom, spacing, species, skip, isProtected)
-    this.postLine(right, top, right, bottom, spacing, species, skip, isProtected)
+  private removeHonseView(id: EntityId) {
+    this.honseSprites.get(id)?.destroy()
+    this.honseSprites.delete(id)
+    this.honseShadows.get(id)?.destroy()
+    this.honseShadows.delete(id)
+    const mb = this.honseBodies.get(id)
+    if (mb) this.matter.world.remove(mb)
+    this.honseBodies.delete(id)
+    this.honseLastPrint.delete(id)
   }
 
-  // ---- Pipe placement ----
+  private syncHonseViews() {
+    for (const h of state.honses.values()) if (!this.honseSprites.has(h.id)) this.createHonseView(h)
+    for (const id of [...this.honseSprites.keys()]) if (!state.honses.has(id)) this.removeHonseView(id)
+  }
 
-  // Nearest side of a plot to a world point, plus the edge anchor where a pipe
-  // marker sits and the rotation that points it outward from that side.
-  private pipeSideFor(plotIndex: number, wx: number, wy: number):
+  private applyChargeHits(targets: AiTarget[]) {
+    for (const h of state.honses.values()) {
+      if (h.mode !== 'charge_dash') continue
+      const t = HONSE_TUNING[h.species]
+      for (const target of targets) {
+        const dx = target.x - h.x
+        const dy = target.y - h.y
+        if (dx * dx + dy * dy > t.chargeImpactRadius * t.chargeImpactRadius) continue
+        if (!this.damagePlayer(target.peerId, t.chargeDamage)) continue
+        const p = getPlayer(target.peerId)
+        if (!p) continue
+        p.knockbackVx = h.fleeDirX * t.chargeKnockbackV
+        p.knockbackVy = h.fleeDirY * t.chargeKnockbackV
+        p.knockbackUntil = state.gameTime + t.chargeKnockbackMs
+      }
+    }
+  }
+
+  private resetStrayHonses() {
+    const b = state.worldBounds
+    for (const h of state.honses.values()) {
+      if (h.tame) continue
+      if (h.x < b.minX + 8 || h.x > b.minX + b.width - 8 || h.y < b.minY + 8 || h.y > b.minY + b.height - 8) {
+        h.x = h.homeX
+        h.y = h.homeY
+        h.vx = 0
+        h.vy = 0
+      }
+    }
+  }
+
+  spawnCoyote(x: number, y: number) {
+    this.coyotes.spawn(x, y)
+  }
+
+  spawnBandit(x: number, y: number) {
+    this.bandits.spawnBandit(x, y)
+  }
+
+  private pipeSideFor(plotId: EntityId, wx: number, wy: number):
     { side: 'top' | 'bottom' | 'left' | 'right'; x: number; y: number; rot: number } {
-    const v = this.plotViews[plotIndex]
+    const v = this.plotView(plotId)
     const dx = wx - v.x
     const dy = wy - v.y
-    // The marker's near edge meets the plot boundary, so the whole pipe sits
-    // just outside the square on the chosen side (centered origin → push out by
-    // half the plot plus half a tile). Rotation points it outward.
     const o = PLOT_SIZE / 2 + Overworld.PIPE_TILE / 2
     if (Math.abs(dx) > Math.abs(dy)) {
       return dx >= 0
@@ -5046,8 +3033,6 @@ export class Overworld extends Phaser.Scene {
       : { side: 'top', x: v.x, y: v.y - o, rot: -Math.PI / 2 }
   }
 
-  // Place a pipe marker sprite (item_pipe) at a plot side anchor at the given
-  // alpha. Reuses the one sprite passed in, creating it on first use.
   private placePipeMarker(
     spr: Phaser.GameObjects.Sprite | null,
     anchor: { x: number; y: number; rot: number },
@@ -5063,11 +3048,9 @@ export class Overworld extends Phaser.Scene {
     return spr
   }
 
-  // Per-frame driver for the placement ghosts. Only runs while a pipe is held.
   private updatePipeGhosts(wx: number, wy: number) {
-    // Source marker: solid, pinned on the clicked side, while a source is set.
     if (this.pendingPipeFrom !== null && this.pendingPipeSide !== null) {
-      const v = this.plotViews[this.pendingPipeFrom]
+      const v = this.plotView(this.pendingPipeFrom)
       const o = PLOT_SIZE / 2 + Overworld.PIPE_TILE / 2
       const anchor =
         this.pendingPipeSide === 'right' ? { x: v.x + o, y: v.y, rot: 0 } :
@@ -5079,14 +3062,10 @@ export class Overworld extends Phaser.Scene {
       this.pipeSourceMarker.setVisible(false)
     }
 
-    // Hover ghost: 0.65 on the side of the built plot under the cursor. While a
-    // source is pending, the source plot shows no hover ghost (it has the solid
-    // marker), and a target only ghosts if it's adjacent to the source — so the
-    // ghost never invites a connection connectPipe would reject.
-    const hovered = this.builtPlotNear(wx, wy)
+    const hovered = builtPlotNear(wx, wy)
     const validTarget = hovered !== null
       && hovered !== this.pendingPipeFrom
-      && (this.pendingPipeFrom === null || this.plotsAdjacent(this.pendingPipeFrom, hovered))
+      && (this.pendingPipeFrom === null || plotsAdjacent(this.pendingPipeFrom, hovered))
     if (validTarget) {
       const anchor = this.pipeSideFor(hovered!, wx, wy)
       this.pipeHoverGhost = this.placePipeMarker(
@@ -5097,28 +3076,6 @@ export class Overworld extends Phaser.Scene {
     }
   }
 
-  // Index of the built plot whose footprint contains (wx, wy), or null.
-  // Nearest built plot whose center is within PIPE_REACH of (wx, wy), or null.
-  // Radius-based (not the tight plot footprint) so the pipe ghost and click
-  // trigger when the cursor is merely near a plot, including the gap between two.
-  private static PIPE_REACH = 44
-  private builtPlotNear(wx: number, wy: number): number | null {
-    const reachSq = Overworld.PIPE_REACH * Overworld.PIPE_REACH
-    let best: number | null = null
-    let bestSq = Infinity
-    for (let i = 0; i < this.plotViews.length; i++) {
-      if (state.plots[i].built === 'empty') continue
-      const v = this.plotViews[i]
-      const dx = wx - v.x
-      const dy = wy - v.y
-      const d = dx * dx + dy * dy
-      if (d <= reachSq && d < bestSq) { best = i; bestSq = d }
-    }
-    return best
-  }
-
-  // Tear down both placement ghosts and reset the pending source. Called on
-  // connect, cancel, or whenever the pipe tool is no longer held.
   private clearPipeGhosts() {
     if (this.pipeHoverGhost) { this.pipeHoverGhost.destroy(); this.pipeHoverGhost = null }
     if (this.pipeSourceMarker) { this.pipeSourceMarker.destroy(); this.pipeSourceMarker = null }
@@ -5126,82 +3083,33 @@ export class Overworld extends Phaser.Scene {
     this.pendingPipeSide = null
   }
 
-
-
-  // Single entry point for a pipe placement click, used by both the per-plot
-  // handler and the background handler so a click near a plot works the same as
-  // one on it. No player-range gate — pipes place by cursor proximity only.
-  // Returns true if the click was consumed.
-  private plotsAdjacent(a: number, b: number): boolean {
-    const A = this.plotViews[a]
-    const B = this.plotViews[b]
-    if (!A || !B) return false
-    const dc = Math.round(Math.abs(A.x - B.x) / PLOT_SPACING)
-    const dr = Math.round(Math.abs(A.y - B.y) / PLOT_SPACING)
-    return Math.max(dr, dc) === 1
-  }
-
   private handlePipeClick(wx: number, wy: number): boolean {
-    const plotIndex = this.builtPlotNear(wx, wy)
-    if (plotIndex === null) return false
+    const plotId = builtPlotNear(wx, wy)
+    if (plotId === null) return false
     if (this.pendingPipeFrom === null) {
-      this.pendingPipeFrom = plotIndex
-      this.pendingPipeSide = this.pipeSideFor(plotIndex, wx, wy).side
+      this.pendingPipeFrom = plotId
+      this.pendingPipeSide = this.pipeSideFor(plotId, wx, wy).side
     } else {
-      if (this.pendingPipeFrom !== plotIndex) {
-        this.connectPipe(this.pendingPipeFrom, plotIndex)
-      }
+      if (this.pendingPipeFrom !== plotId) submitIntent({ kind: 'connect-pipe', fromPlot: this.pendingPipeFrom, toPlot: plotId })
       this.clearPipeGhosts()
     }
     return true
   }
 
-
-  private connectPipe(fromPlot: number, toPlot: number) {
-    // Only connect plots at most one cell apart (orthogonal or diagonal).
-    if (!this.plotsAdjacent(fromPlot, toPlot)) return
-    // One pipe per pair of buildings, regardless of direction: block an exact
-    // duplicate AND the reverse (A→B already exists, so B→A is rejected too).
-    if (state.pipes.some(p =>
-      (p.fromPlot === fromPlot && p.toPlot === toPlot) ||
-      (p.fromPlot === toPlot && p.toPlot === fromPlot)
-    )) return
-
-    // Consume one pipe from inventory
-    const slotIdx = state.selectedInventorySlot
-    const stack = state.inventory[slotIdx]
-    if (!stack || stack.type !== 'pipe') return
-    stack.count -= 1
-    if (stack.count <= 0) state.inventory[slotIdx] = null
-    this.registry.events.emit('inventory-changed')
-
-    // Store the connection
-    state.pipes.push({ fromPlot, toPlot })
-
-    // Draw the visual
-    this.drawPipe(fromPlot, toPlot)
-  }
-
-  private drawPipe(fromPlot: number, toPlot: number) {
-    const fromView = this.plotViews[fromPlot]
-    const toView = this.plotViews[toPlot]
-    const key = `${fromPlot}-${toPlot}`
+  private drawPipe(pipe: Pipe): { sprites: Phaser.GameObjects.Sprite[]; arrow: Phaser.GameObjects.Sprite; mid: { x: number; y: number } } {
+    const fromView = this.plotView(pipe.fromPlot)
+    const toView = this.plotView(pipe.toPlot)
 
     const dx = toView.x - fromView.x
     const dy = toView.y - fromView.y
     const dist = Math.sqrt(dx * dx + dy * dy)
     const angle = Math.atan2(dy, dx)
 
-    // Pipe sprite is 12x8 native at scale 2 = 24x16 on screen.
-    // Tile them along the line between the two plot centers.
     const pipeLen = Overworld.PIPE_TILE
     const count = Math.max(1, Math.round(dist / pipeLen))
     const stepX = dx / count
     const stepY = dy / count
 
-    // When the pipe points left (angle past ±90°), the rotation carries the
-    // sprite past vertical and flips its shading upside down. Flip it back on Y
-    // so the highlight always stays on top and the shadow on the bottom.
     const flipShade = Math.abs(angle) > Math.PI / 2
 
     const sprites: Phaser.GameObjects.Sprite[] = []
@@ -5215,11 +3123,7 @@ export class Overworld extends Phaser.Scene {
         .setDepth(sy)
       sprites.push(spr)
     }
-    this.pipeSprites.set(key, sprites)
 
-    // Arrow at midpoint showing flow direction.
-    // When the pipe points left/up, the rotation flips the shading upside down,
-    // so use the pre-flipped sprite to keep light-on-top consistent.
     const midX = (fromView.x + toView.x) / 2
     const midY = (fromView.y + toView.y) / 2
     const flipped = Math.abs(angle) > Math.PI / 2
@@ -5228,227 +3132,56 @@ export class Overworld extends Phaser.Scene {
       .setScale(2)
       .setRotation(angle)
       .setDepth(midY + 1)
-    this.pipeArrows.set(key, arrow)
+    return { sprites, arrow, mid: { x: midX, y: midY } }
   }
 
-  // ---- Pipe item transfer ----
-
-  private runPipeTicks(now: number) {
-    if (now - this.lastPipeTickAt < Overworld.PIPE_TICK_MS) return
-    this.lastPipeTickAt = now
-
-    const sendable = new Map<number, number>()
-    for (const pipe of state.pipes) {
-      if (!sendable.has(pipe.fromPlot)) {
-        const a = this.pipePeekSource(pipe.fromPlot)
-        sendable.set(pipe.fromPlot, a ? a.count : 0)
-      }
-    }
-
-    for (const pipe of state.pipes) {
-      const from = state.plots[pipe.fromPlot]
-      const to = state.plots[pipe.toPlot]
-      if (!from || !to || from.built === 'empty' || to.built === 'empty') continue
-
-      const avail = this.pipePeekSource(pipe.fromPlot)
-      if (!avail) continue
-
-      const budget = sendable.get(pipe.fromPlot) ?? 0
-      if (budget <= 0) continue
-
-      const want = Math.min(Overworld.PIPE_ITEMS_PER_TICK, avail.count, budget)
-      const accepted = this.pipePushToPlot(pipe.toPlot, avail, want, pipe.fromPlot)
-      if (accepted > 0) {
-        this.pipeTakeFromSource(pipe.fromPlot, accepted)
-        sendable.set(pipe.fromPlot, budget - accepted)
-      }
-    }
-  }
-
-  private pipePeekSource(plotIndex: number): ItemStack | null {
-    const plot = state.plots[plotIndex]
-    if (plot.built === 'mill' || plot.built === 'well') return plot.output ?? null
-    if (plot.built === 'workshop') return plot.craftOutput ?? null
-    if (plot.built === 'storage' && plot.storageContents) {
-      for (const s of plot.storageContents) {
-        if (s && s.count > 0) return s
-      }
-    }
-    if (plot.built !== 'empty' && BUILDINGS[plot.built].smelting) return peekSmeltingOutput(plot)
-    return null
-  }
-
-  // Remove `count` items from the source plot's output location.
-  private pipeTakeFromSource(plotIndex: number, count: number) {
-    const plot = state.plots[plotIndex]
-    let remaining = count
-    const drain = (slot: ItemStack | null | undefined): ItemStack | null => {
-      if (!slot) return null
-      const take = Math.min(slot.count, remaining)
-      slot.count -= take
-      remaining -= take
-      return slot.count <= 0 ? null : slot
-    }
-    if (plot.built === 'mill' || plot.built === 'well') {
-      plot.output = drain(plot.output)
-    } else if (plot.built === 'workshop') {
-      plot.craftOutput = drain(plot.craftOutput)
-    } else if (plot.built === 'storage' && plot.storageContents) {
-      // drain from the first non-empty slot of the moved type
-      for (let i = 0; i < plot.storageContents.length && remaining > 0; i++) {
-        const s = plot.storageContents[i]
-      if (s && s.count > 0) plot.storageContents[i] = drain(s)
-      }
-    } else if (plot.built !== 'empty' && BUILDINGS[plot.built].smelting && plot.smelt) {
-      takeSmeltingOutput(plot, remaining)
-      remaining = 0
-    }
-  }
-
-  private pipePushToPlot(plotIndex: number, source: Readonly<ItemStack>, count: number, fromPlot: number): number {
-    const plot = state.plots[plotIndex]
-    const type = source.type
-    const cap = ITEMS[type].maxStack
-    let remaining = count
-    let accepted = 0
-
-    if (plot.built === 'workshop') {
-      if (!plot.craftInputs) plot.craftInputs = [null, null]
-      const inputs = plot.craftInputs
-      if (!plot.craftInputSources) plot.craftInputSources = inputs.map(() => null)
-      while (plot.craftInputSources.length < inputs.length) plot.craftInputSources.push(null)
-      const sources = plot.craftInputSources
-
-      let slot = sources.indexOf(fromPlot)
-      if (slot === -1) {
-        for (let i = 0; i < inputs.length; i++) {
-          if (inputs[i] === null && sources[i] === null) { slot = i; break }
-        }
-      }
-      if (slot === -1) return 0
-
-      const existing = inputs[slot]
-      if (existing && (existing.type !== type || existing.rarity !== source.rarity)) return 0
-      const have = existing ? existing.count : 0
-      const room = cap - have
-      if (room <= 0) return 0
-      const move = Math.min(room, remaining)
-      if (existing) existing.count += move
-      else inputs[slot] = cloneStack(source, move)
-      sources[slot] = fromPlot
-      remaining -= move; accepted += move
-      return accepted
-    }
-
-    const pushToSlotArray = (slots: (ItemStack | null)[]): number => {
-      for (let i = 0; i < slots.length && remaining > 0; i++) {
-        const s = slots[i]
-        if (s && s.type === type && s.rarity === source.rarity && s.count < cap) {
-          const room = cap - s.count
-          const move = Math.min(room, remaining)
-          s.count += move; remaining -= move; accepted += move
-        }
-      }
-      for (let i = 0; i < slots.length && remaining > 0; i++) {
-        if (slots[i] === null) {
-          const move = Math.min(cap, remaining)
-          slots[i] = cloneStack(source, move)
-          remaining -= move; accepted += move
-        }
-      }
-      return accepted
-    }
-
-    if (plot.built === 'storage' && plot.storageContents) {
-      return pushToSlotArray(plot.storageContents)
-    }
-
-    if (plot.built === 'depot' && plot.depotContents) {
-      return pushToSlotArray(plot.depotContents)
-    }
-
-    if (plot.built === 'empty') return 0
-    const cfg = BUILDINGS[plot.built].smelting
-    if (cfg) {
-      return pushToSmeltingPlot(plot, source, remaining, cfg)
-    }
-    return 0
-  }
-
-  private tryDestroyPipe(clickX: number, clickY: number): boolean {
-    const idx = this.canDestroyPipe(clickX, clickY)
-    if (idx === null) return false
-    this.removePipe(idx)
-    return true
-  }
-
-  removePipe(pipeIndex: number) {
-    const pipe = state.pipes[pipeIndex]
-    if (!pipe) return
-    const key = `${pipe.fromPlot}-${pipe.toPlot}`
-
-    // Destroy visuals
-    const sprites = this.pipeSprites.get(key)
-    if (sprites) { for (const s of sprites) s.destroy(); this.pipeSprites.delete(key) }
-    const arrow = this.pipeArrows.get(key)
-    if (arrow) { arrow.destroy(); this.pipeArrows.delete(key) }
-
-    // Remove data
-    state.pipes.splice(pipeIndex, 1)
-
-    // Pop the pipe out as a dropped item (like fences), bursting its own
-    // colors at the pipe's midpoint between the two plots it connected.
-    const fromView = this.plotViews[pipe.fromPlot]
-    const toView = this.plotViews[pipe.toPlot]
-    const midX = (fromView.x + toView.x) / 2
-    const midY = (fromView.y + toView.y) / 2
-    this.spawnParticles(midX, midY, spriteColors('item_pipe'))
-    this.dropStack(midX, midY, { type: 'pipe', count: 1 })
-  }
-
-  // Preview helper for the cursor: given a snapped world position, return the
-  // world post texture the held post would resolve to (horizontal vs vertical),
-  // so the placement ghost matches what will actually be planted. Returns null
-  // when no post is held.
   previewPostTexture(x: number, y: number): string | null {
-    const species = state.inventory[state.selectedInventorySlot]?.type
-    if (species !== 'post' && species !== 'cedar_post' && species !== 'iron_post' && species !== 'wood_wall') return null
-    return this.resolvePostTexture(x, y, species)
+    const self = getLocalPlayer()
+    const species = self.inventory[self.selectedInventorySlot]?.type
+    if (!species || !isPostSpecies(species)) return null
+    return this.postTexture({ x, y, species, diagonal: true }, (px, py) => this.postKeys.has(postKey(px, py)))
+  }
+
+  private postDragIsDiagonal(): boolean {
+    if (!this.postDragDiagonal || !this.postDragAnchor || this.postDragSpecies === null || !canPlaceDiagonal(this.postDragSpecies)) return false
+    const target = this.postDragTarget()
+    return target.x !== this.postDragAnchor.x && target.y !== this.postDragAnchor.y
   }
 
   isPostDragging(): boolean {
     return this.postDragAnchor !== null
   }
 
-  private computePostDragPath(): { x: number; y: number }[] {
-    if (!this.postDragAnchor) return []
-    const G = this.postGridFor(this.postDragSpecies ?? undefined)
+  private postDragTarget(): { x: number; y: number } {
+    const G = postGridFor(this.postDragSpecies ?? undefined)
     const ptr = this.input.activePointer
     const w = this.cameras.main.getWorldPoint(ptr.x, ptr.y)
-    const cx = Math.round(w.x / G) * G
-    const cy = Math.round(w.y / G) * G
+    return { x: Math.round(w.x / G) * G, y: Math.round(w.y / G) * G }
+  }
+
+  private computePostDragPath(): { x: number; y: number }[] {
+    if (!this.postDragAnchor) return []
+    const spacing = postDiagonalSpacing(this.postDragSpecies ?? undefined)
+    const { x: cx, y: cy } = this.postDragTarget()
     const ax = this.postDragAnchor.x
     const ay = this.postDragAnchor.y
     const path: { x: number; y: number }[] = []
-    const stepX = cx > ax ? G : -G
-    if (cx !== ax) {
-      for (let x = ax; x !== cx + stepX; x += stepX) path.push({ x, y: ay })
+    if (!this.postDragIsDiagonal()) {
+      path.push(...postLinePoints(ax, ay, cx, ay, spacing))
+      path.push(...postLinePoints(cx, ay, cx, cy, spacing).slice(1))
     } else {
-      path.push({ x: ax, y: ay })
-    }
-    const stepY = cy > ay ? G : -G
-    if (cy !== ay) {
-      for (let y = ay + stepY; y !== cy + stepY; y += stepY) path.push({ x: cx, y })
+      path.push(...postLinePoints(ax, ay, cx, cy, spacing))
     }
     const rangeSq = TOOL_RANGE * TOOL_RANGE
-    const stack = state.inventory[state.selectedInventorySlot]
+    const self = getLocalPlayer()
+    const stack = self.inventory[self.selectedInventorySlot]
     const maxCount = stack?.count ?? 0
     const filtered: { x: number; y: number }[] = []
     for (const cell of path) {
       if (filtered.length >= maxCount) break
       const dx = cell.x - this.player.x
       const dy = cell.y - this.player.y
-      if (dx * dx + dy * dy > rangeSq) continue
+      if (dx * dx + dy * dy > rangeSq) break
       filtered.push(cell)
     }
     return filtered
@@ -5457,11 +3190,9 @@ export class Overworld extends Phaser.Scene {
   private computeTroughDragPath(): { x: number; y: number }[] {
     if (!this.troughDragAnchor) return []
     const G = WOOD_TILE
-    const wb = state.worldBounds
     const ptr = this.input.activePointer
     const w = this.cameras.main.getWorldPoint(ptr.x, ptr.y)
-    const cx = Math.floor((w.x - wb.minX) / G) * G + wb.minX + G / 2
-    const cy = Math.floor((w.y - wb.minY) / G) * G + wb.minY + G / 2
+    const { x: cx, y: cy } = sharedState.woodCellCenter(w.x, w.y)
     const ax = this.troughDragAnchor.x
     const ay = this.troughDragAnchor.y
     const path: { x: number; y: number }[] = []
@@ -5476,7 +3207,8 @@ export class Overworld extends Phaser.Scene {
       for (let y = ay + stepY; y !== cy + stepY; y += stepY) path.push({ x: cx, y })
     }
     const rangeSq = TOOL_RANGE * TOOL_RANGE
-    const stack = state.inventory[state.selectedInventorySlot]
+    const self = getLocalPlayer()
+    const stack = self.inventory[self.selectedInventorySlot]
     const maxCount = stack?.count ?? 0
     const filtered: { x: number; y: number }[] = []
     for (const cell of path) {
@@ -5497,8 +3229,7 @@ export class Overworld extends Phaser.Scene {
     const scale = ITEMS[kind].scale
     const seamColor = Phaser.Display.Color.HexStringToColor(TROUGH_PALETTES[kind].seamColor).color
     const inPath = (cx: number, cy: number) => path.some(c => c.x === cx && c.y === cy)
-    const hasShape = (cx: number, cy: number) =>
-      inPath(cx, cy) || state.placedTroughs.some(t => t.x === cx && t.y === cy && t.kind === kind)
+    const hasShape = (cx: number, cy: number) => inPath(cx, cy) || hasTroughAt(cx, cy, kind)
 
     const cam = this.cameras.main
     const view = cam.worldView
@@ -5533,14 +3264,7 @@ export class Overworld extends Phaser.Scene {
       const variant = pickTroughVariantKey(hasShape, x, y, T)
       const tex = troughSpriteKey(kind, variant, TROUGH_FILL_LEVELS)
       rt.draw(spriteStamp(tex), x - view.x, y - view.y)
-      if (hasShape(x - T, y)) drawRect(x - T / 2, y - 4, T, 8)
-      if (hasShape(x + T, y)) drawRect(x + T / 2, y - 4, T, 8)
-      if (hasShape(x, y - T)) drawRect(x, y - T / 2 - 4, 20, T)
-      if (hasShape(x, y + T)) drawRect(x, y + T / 2 - 4, 20, T)
-      if (hasShape(x, y - T) && hasShape(x - T, y) && hasShape(x - T, y - T)) drawRect(x - T / 2, y - T / 2 - 4, 24, 16)
-      if (hasShape(x, y - T) && hasShape(x + T, y) && hasShape(x + T, y - T)) drawRect(x + T / 2, y - T / 2 - 4, 24, 16)
-      if (hasShape(x, y + T) && hasShape(x - T, y) && hasShape(x - T, y + T)) drawRect(x - T / 2, y + T / 2 - 4, 24, 16)
-      if (hasShape(x, y + T) && hasShape(x + T, y) && hasShape(x + T, y + T)) drawRect(x + T / 2, y + T / 2 - 4, 24, 16)
+      for (const seam of troughSeams(x, y, hasShape)) drawRect(seam.cx, seam.cy, seam.w, seam.h)
     }
     rt.render()
   }
@@ -5565,36 +3289,42 @@ export class Overworld extends Phaser.Scene {
         .setDepth(900000)
     }
     const rt = this.postDragRT
-    // Resize/reposition to the live viewport so a moving/zooming camera always
-    // has the whole reachable area covered.
     if (rt.width !== view.width || rt.height !== view.height) rt.setSize(view.width, view.height)
     rt.setPosition(view.x, view.y)
     rt.clear()
     if (showPath.length === 0) { rt.render(); return }
 
-    const G = this.postGridFor(species)
-    const pathSet = new Set(showPath.map(p => `${p.x},${p.y}`))
-    for (const cell of showPath) {
-      if (this.placedPostKeys.has(`${cell.x},${cell.y}`)) continue
-      const hasAbove = pathSet.has(`${cell.x},${cell.y - G}`) || state.placedPosts.some(p => p.x === cell.x && p.y === cell.y - G)
-      const hasBelow = pathSet.has(`${cell.x},${cell.y + G}`) || state.placedPosts.some(p => p.x === cell.x && p.y === cell.y + G)
-      let tex = species as string
-      if (species === 'wood_wall') {
-        if (hasAbove || hasBelow) tex = 'wood_wall_v'
-      } else if (hasAbove || hasBelow) {
-        if (species === 'cedar_post') tex = 'cedar_post_v'
-        else if (species === 'iron_post') tex = 'iron_post_v'
-        else tex = 'post_v'
-      }
-      let stamp = this.postDragStamps.get(tex)
-      if (!stamp) {
-        stamp = this.make.sprite({ x: 0, y: 0, key: tex, add: false }).setScale(2)
-        this.postDragStamps.set(tex, stamp)
-      }
-      const drawY = species === 'iron_post' ? cell.y - 2 : cell.y
-      rt.draw(stamp, cell.x - view.x, drawY - view.y)
+    const pathSet = new Set(showPath.map(p => postKey(p.x, p.y)))
+    const has = (x: number, y: number) => pathSet.has(postKey(x, y)) || this.postKeys.has(postKey(x, y))
+    const drawDY = species === 'iron_post' ? -IRON_POST_DRAW_DY : 0
+    const isWall = species === 'wood_wall'
+    if (!isWall) {
+      showPath.forEach((cell, i) => {
+        const next = showPath[i + 1]
+        if (!next) return
+        const angle = Math.atan2(next.y - cell.y, next.x - cell.x)
+        const t = this.railTransform(species, cell.x, cell.y + drawDY, angle, Math.hypot(next.x - cell.x, next.y - cell.y))
+        rt.draw(this.postDragStamp(t.tex, i).setScale(t.scaleX, 2).setRotation(t.rotation), t.x - view.x, t.y - view.y)
+      })
     }
+    const wallBaseH = isWall ? this.textures.getFrame('wood_wall_upright').height : 0
+    showPath.forEach((cell, i) => {
+      if (this.postKeys.has(postKey(cell.x, cell.y))) return
+      const tall = isWall && i % WOOD_WALL_TALL_INTERVAL === WOOD_WALL_TALL_INTERVAL - 1
+      const tex = this.postTexture({ x: cell.x, y: cell.y, species, diagonal: true, tall }, has)
+      rt.draw(this.postDragStamp(tex).setOrigin(0.5, wallBaseH > 0 ? 1 : 0.5), cell.x - view.x, cell.y + drawDY + wallBaseH - view.y)
+    })
     rt.render()
+  }
+
+  private postDragStamp(tex: string, slot?: number): Phaser.GameObjects.Sprite {
+    const key = slot === undefined ? tex : `${tex}#${slot}`
+    let stamp = this.postDragStamps.get(key)
+    if (!stamp) {
+      stamp = this.make.sprite({ x: 0, y: 0, key: tex, add: false }).setScale(2)
+      this.postDragStamps.set(key, stamp)
+    }
+    return stamp
   }
 
   private clearPostDragGhosts() {
@@ -5605,328 +3335,159 @@ export class Overworld extends Phaser.Scene {
     this.postDragSpecies = null
   }
 
-  // Determine if a post at (x,y) should use the vertical sprite variant.
-  // Vertical = has a neighbor directly above or below (same x, y ± 10)
-  // but NOT left or right (x ± 10, same y).
-  private resolvePostTexture(x: number, y: number, species: 'post' | 'cedar_post' | 'iron_post' | 'wood_wall'): string {
-    if (species === 'wood_wall') {
-      const g = this.postGridFor('wood_wall')
-      const vAbove = state.placedPosts.some(p => p.x === x && p.y === y - g)
-      const vBelow = state.placedPosts.some(p => p.x === x && p.y === y + g)
-      return (vAbove || vBelow) ? 'wood_wall_v' : 'wood_wall'
-    }
-    const hasAbove = state.placedPosts.some(p => p.x === x && p.y === y - 10)
-    const hasBelow = state.placedPosts.some(p => p.x === x && p.y === y + 10)
-    if (hasAbove || hasBelow) {
-      if (species === 'cedar_post') return 'cedar_post_v'
-      if (species === 'iron_post') return 'iron_post_v'
-      return 'post_v'
-    }
-    return species
-  }
-
-  // Single source of truth for post sprite creation. Resolves the vertical/
-  // horizontal texture from neighbor data and registers the sprite. Every post
-  // sprite (live placement, settlement gen, state restore) goes through here so
-  // orientation is never call-site dependent.
-  private spawnPostSprite(x: number, y: number, species: 'post' | 'cedar_post' | 'iron_post' | 'wood_wall', forceVertical = false, rotation = 0): Phaser.GameObjects.Sprite {
-    this.placedPostKeys.add(`${x},${y}`)
-    if (species === 'wood_wall') {
-      const tex = forceVertical ? 'wood_wall_v' : this.resolvePostTexture(x, y, species)
-      const sprite = this.add.sprite(x, y, tex).setScale(2).setDepth(y - 8)
-      if (rotation) sprite.setRotation(rotation)
-      this.placedPostSprites.set(`${x},${y}`, sprite)
-      return sprite
-    }
-    let tex: string
-    if (forceVertical) {
-      if (species === 'cedar_post') tex = 'cedar_post_v'
-      else if (species === 'iron_post') tex = 'iron_post_v'
-      else tex = 'post_v'
-    } else {
-      tex = this.resolvePostTexture(x, y, species)
-    }
-    const drawY = species === 'iron_post' ? y - 2 : y
-    const sprite = this.add.sprite(x, drawY, tex).setScale(2).setDepth(y - 8)
-    if (rotation) sprite.setRotation(rotation)
-    this.placedPostSprites.set(`${x},${y}`, sprite)
-    return sprite
-  }
-
-  // After placing/removing a post, update the sprites of its vertical neighbors
-  // in case they need to switch between horizontal and vertical variants.
-  private refreshPostNeighbors(x: number, y: number) {
-    const g = this.postGridFor('wood_wall')
-    const neighbors = [`${x},${y - 10}`, `${x},${y + 10}`, `${x - 10},${y}`, `${x + 10},${y}`, `${x},${y - g}`, `${x},${y + g}`]
-    for (const key of neighbors) {
-      const spr = this.placedPostSprites.get(key)
-      if (spr) {
-        const [nx, ny] = key.split(',').map(Number)
-        const entry = state.placedPosts.find(p => p.x === nx && p.y === ny)
-        if (entry) {
-          const tex = this.resolvePostTexture(nx, ny, entry.species ?? 'post')
-          spr.setTexture(tex)
-          // A wood_wall that flipped orientation needs its collision rebuilt to
-          // match — its hitbox was set when it was first placed (often horizontal).
-          if (entry.species === 'wood_wall') {
-            const oldBody = this.placedPostBodies.get(key)
-            if (oldBody) { this.matter.world.remove(oldBody); this.placedPostBodies.delete(key) }
-            const idx = this.obstacles.findIndex(o => o.originX === nx && o.originY === ny)
-            if (idx !== -1) this.obstacles.splice(idx, 1)
-            const newObs = this.makePostObstacle(nx, ny, 'wood_wall')
-            this.obstacles.push(newObs)
-            this.placedPostBodies.set(key, this.makePostBlocker(nx, ny, 'wood_wall'))
-          }
-        }
-      }
-    }
-    this.refreshGateNeighbors(x, y)
-  }
-
-  findPlantableDirtSpot(clickX: number, clickY: number): { index: number; x: number; y: number; key: string } | null {
-    // dirt patches use the dig offset, so compare in offset-applied coords
-    const x = clickX + Overworld.DIG_OFFSET_X
-    const y = clickY + Overworld.DIG_OFFSET_Y
-    const radiusSq = Overworld.PLANT_HIT_RADIUS * Overworld.PLANT_HIT_RADIUS
-
-    for (let i = state.dugSpots.length - 1; i >= 0; i--) {
-      const d = state.dugSpots[i]
-      const dx = x - d.x
-      const dy = y - d.y
-      if (dx * dx + dy * dy >= radiusSq) continue
-      return { index: i, x: d.x, y: d.y, key: `${d.x},${d.y}` }
-    }
-    return null
-  }
-
-  tryPlantFromStack(clickX: number, clickY: number, stack: ItemStack): boolean {
-    if (stack.type !== 'cottonwood_sapling') return false
-    if (stack.count <= 0) return false
-
-    const spot = this.findPlantableDirtSpot(clickX, clickY)
-    if (!spot) return false
-
-
-
-    const dirtSprite = this.dugSprites.get(spot.key)
-    if (dirtSprite) { dirtSprite.destroy(); this.dugSprites.delete(spot.key) }
-    state.dugSpots.splice(spot.index, 1)
-
-    const entry = plantSapling(spot.x, spot.y, state.gameTime)
-    if (this.treeInCullRange(spot.x, spot.y)) this.instantiateSapling(entry)
-    this.logPlacement('cottonwood_sapling', spot.x, spot.y)
-
-    stack.count -= 1
+  private startGateDrag(clickX: number, clickY: number): boolean {
+    const self = getLocalPlayer()
+    const stack = self.inventory[self.selectedInventorySlot]
+    if (!stack || stack.type !== 'fence_gate') return false
+    const dx = clickX - this.player.x
+    const dy = clickY - this.player.y
+    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
+    const sx = Math.round(clickX / GATE_GRID) * GATE_GRID
+    const sy = Math.round(clickY / GATE_GRID) * GATE_GRID
+    this.gateDragAnchor = { x: sx, y: sy }
     return true
   }
 
-  private tryDig(clickX: number, clickY: number) {
-    if (this.digInProgress) return   // one dig at a time
-    const dx = clickX - this.player.x
-    const dy = clickY - this.player.y
-    if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return
-    const x = clickX + Overworld.DIG_OFFSET_X
-    const y = clickY + Overworld.DIG_OFFSET_Y
-
-    // dig up a planted tree: remove tree, leave dirt patch + sapling as a
-    // revealed item that the player can walk over to claim.
-    const undoSq = Overworld.DIG_MIN_SPACING * Overworld.DIG_MIN_SPACING
-    {
-      const t = findSaplingNear(x, y, undoSq)
-      if (t) {
-        const key = `${t.x},${t.y}`
-        this.deinstantiateTree(t.x, t.y)
-        removePlantedTree(t)
-
-        state.dugSpots.push({ x: t.x, y: t.y })
-        const dirtSprite = this.add.sprite(t.x, t.y, 'dirt_patch').setScale(2).setDepth(1)
-        this.dugSprites.set(key, dirtSprite)
-
-        const sapStack: ItemStack = { type: 'cottonwood_sapling', count: 1 }
-        state.droppedItems.push({ x: t.x, y: t.y, stack: sapStack })
-        this.droppedSprites.push(this.spawnDroppedSprite(t.x, t.y, 'cottonwood_sapling', true))
-        return
-      }
-    }
-
-    for (let i = state.dugSpots.length - 1; i >= 0; i--) {
-      const d = state.dugSpots[i]
-      const dx = x - d.x
-      const dy = y - d.y
-      if (dx * dx + dy * dy >= undoSq) continue
-
-      const burySq = Overworld.PLANT_HIT_RADIUS * Overworld.PLANT_HIT_RADIUS
-      let buriedSomething = false
-      for (let j = state.droppedItems.length - 1; j >= 0; j--) {
-        const drop = state.droppedItems[j]
-        const ddx = drop.x - d.x
-        const ddy = drop.y - d.y
-        if (ddx * ddx + ddy * ddy >= burySq) continue
-
-        // remove the dropped item from the world
-        state.droppedItems.splice(j, 1)
-        this.droppedSprites[j]?.destroy()
-        this.droppedSprites.splice(j, 1)
-
-        // remove the dirt patch
-        const key = `${d.x},${d.y}`
-        const patchSprite = this.dugSprites.get(key)
-        if (patchSprite) { patchSprite.destroy(); this.dugSprites.delete(key) }
-        state.dugSpots.splice(i, 1)
-
-        // store the buried item for later digs to find
-        state.buriedStacks.push({ x: d.x, y: d.y, stack: drop.stack })
-        buriedSomething = true
-        break
-      }
-      if (buriedSomething) return
-
-      // case 2: undo dig
-      const key = `${d.x},${d.y}`
-      const sprite = this.dugSprites.get(key)
-      if (sprite) { sprite.destroy(); this.dugSprites.delete(key) }
-      state.dugSpots.splice(i, 1)
-      return
-    }
-    // refuse if inside any plot footprint
-    for (const v of this.plotViews) {
-      if (Math.abs(x - v.x) < PLOT_SIZE / 2 && Math.abs(y - v.y) < PLOT_SIZE / 2) return
-    }
-    // refuse if inside any world structure footprint (~32px square per sprite)
-    for (const s of state.worldStructures) {
-      if (Math.abs(x - s.x) < 32 && Math.abs(y - s.y) < 32) return
-    }
-    // refuse if too close to an existing dig
-    const minSq = Overworld.DIG_MIN_SPACING * Overworld.DIG_MIN_SPACING
-    for (const d of state.dugSpots) {
-      const dx = x - d.x
-      const dy = y - d.y
-      if (dx * dx + dy * dy < minSq) return
-    }
-
-    const digType = state.inventory[state.selectedInventorySlot]?.type
-    const digDef = digType ? ITEMS[digType] : undefined
-    this.digInProgress = true
-    const planted = this.add.sprite(x, y, digDef?.digSprite ?? 'shovel_dig')
-      .setOrigin(0.5, 1)   // bottom-center: blade tip sits at (x, y)
-      .setScale(2)
-      .setDepth(Overworld.DIG_SPRITE_DEPTH)
-
-    const DIRT_COLORS = COLORS.dirtDig
-    let wave = 0
-    const particleTimer = this.time.addEvent({
-      delay: 400,   // big burst every 0.4s while planted
-      loop: true,
-      callback: () => this.spawnParticles(x, y, DIRT_COLORS, wave++),
-    })
-
-    const diggingPower = digDef?.digging ?? 1
-    this.time.delayedCall(Overworld.DIG_DURATION_MS / diggingPower, () => {
-      particleTimer.remove(false)
-      planted.destroy()
-      state.dugSpots.push({ x, y })
-      const patchSprite = this.add.sprite(x, y, 'dirt_patch').setScale(2).setDepth(1)
-      this.dugSprites.set(`${x},${y}`, patchSprite)
-
-      // reveal AT MOST one buried coin within reveal radius
-      const revSq = Overworld.DIG_REVEAL_RADIUS * Overworld.DIG_REVEAL_RADIUS
-      let revealed = false
-      for (let i = this.buriedItems.length - 1; i >= 0; i--) {
-        const b = this.buriedItems[i]
-        const dx = b.x - x
-        const dy = b.y - y
-        if (dx * dx + dy * dy > revSq) continue
-        this.buriedItems.splice(i, 1)
-        const placed = { x, y, reward: b.reward }
-        state.revealedItems.push(placed)
-        this.spawnRevealedCoinSprite(placed.x, placed.y)
-        revealed = true
-        break
-      }
-
-      if (!revealed) {
-        for (let i = state.buriedStacks.length - 1; i >= 0; i--) {
-          const b = state.buriedStacks[i]
-          const dx = b.x - x
-          const dy = b.y - y
-          if (dx * dx + dy * dy > revSq) continue
-          state.buriedStacks.splice(i, 1)
-          state.droppedItems.push({ x, y, stack: b.stack })
-          this.droppedSprites.push(this.spawnDroppedSprite(x, y, b.stack.type, true))
-          revealed = true
-          break
-        }
-      }
-
-      if (!revealed) {
-        for (let i = this.buriedGems.length - 1; i >= 0; i--) {
-          const g = this.buriedGems[i]
-          const dx = g.x - x
-          const dy = g.y - y
-          if (dx * dx + dy * dy > revSq) continue
-          this.buriedGems.splice(i, 1)
-          const stack = { type: g.type as ItemType, count: 1 }
-          state.droppedItems.push({ x, y, stack })
-          this.droppedSprites.push(this.spawnDroppedSprite(x, y, stack.type, true))
-          revealed = true
-          break
-        }
-      }
-
-      if (!revealed) {
-        // Buried lockbox dig: the tool inside was rolled at world-gen time and
-        // is stored on the buried record. Place the box as a real container on
-        // the ground (not a bouncing dropped item) — still locked, with the
-        // pre-rolled tool already in slot 0 of its contents. Player picks it
-        // up like any other placed lockbox; pickup preserves stack.contents.
-        for (let i = this.buriedLockboxes.length - 1; i >= 0; i--) {
-          const lb = this.buriedLockboxes[i]
-          const dx = lb.x - x
-          const dy = lb.y - y
-          if (dx * dx + dy * dy > revSq) continue
-          this.buriedLockboxes.splice(i, 1)
-          const contents = createContainerContents(lb.lockboxType)
-          // slots 0..2: pre-rolled tools (may include nulls)
-          for (let s = 0; s < lb.tools.length && s < contents.length; s++) {
-            const t = lb.tools[s]
-            if (t) contents[s] = { type: t as ItemType, count: 1 }
-          }
-          // slots 3+: pre-rolled side loot (bars/gems/ammo/materials)
-          const lbRng = makeRng(state.worldSeed + Math.floor(lb.x) * 31 + Math.floor(lb.y))
-          for (let s = 0; s < lb.side.length && (3 + s) < contents.length; s++) {
-            const entry = lb.side[s]
-            if (entry) contents[3 + s] = { type: entry.type as ItemType, count: entry.count, rarity: BAR_TYPES.has(entry.type as ItemType) ? rollRarity(entry.type as ItemType, lbRng(), LOCKBOX_PURE_QUILL_CHANCE, LOCKBOX_RARE_CHANCE) : undefined }
-          }
-          state.placedCrates.push({ x, y, item: lb.lockboxType as any, contents, unlocked: false })
-          this.spawnContainer(x, y, lb.lockboxType)
-          revealed = true
-          break
-        }
-      }
-
-      if (!revealed) {
-        // Buried key dig: just an item drop, no container. Same shape as the
-        // gem reveal — splice the record, drop a key stack on the ground.
-        for (let i = this.buriedKeys.length - 1; i >= 0; i--) {
-          const k = this.buriedKeys[i]
-          const dx = k.x - x
-          const dy = k.y - y
-          if (dx * dx + dy * dy > revSq) continue
-          this.buriedKeys.splice(i, 1)
-          const stack = { type: k.keyType as ItemType, count: 1 }
-          state.droppedItems.push({ x, y, stack })
-          this.droppedSprites.push(this.spawnDroppedSprite(x, y, stack.type, true))
-          revealed = true
-          break
-        }
-      }
-      this.digInProgress = false
-    })
+  isGateDragging(): boolean {
+    return this.gateDragAnchor !== null
   }
 
-  private spawnRevealedCoinSprite(x: number, y: number) {
-    const sprite = this.add.sprite(x, y, 'gold_coin').setScale(2).setDepth(2)
-    this.revealedSprites.set(`${x},${y}`, sprite)
+  private gateDragTarget(): { x: number; y: number } {
+    const ptr = this.input.activePointer
+    const w = this.cameras.main.getWorldPoint(ptr.x, ptr.y)
+    return { x: Math.round(w.x / GATE_GRID) * GATE_GRID, y: Math.round(w.y / GATE_GRID) * GATE_GRID }
+  }
+
+  private gateDragStamp(tex: string): Phaser.GameObjects.Sprite {
+    let s = this.gateDragStamps.get(tex)
+    if (!s) {
+      s = this.make.sprite({ x: 0, y: 0, key: tex, add: false })
+      this.gateDragStamps.set(tex, s)
+    }
+    return s
+  }
+
+  private updateGateDragGhosts() {
+    if (!this.gateDragAnchor) return
+    const cam = this.cameras.main
+    const view = cam.worldView
+    if (!this.gateDragRT) {
+      this.gateDragRT = this.add.renderTexture(view.x, view.y, view.width, view.height)
+        .setOrigin(0, 0)
+        .setAlpha(0.65)
+        .setDepth(900000)
+    }
+    const rt = this.gateDragRT
+    if (rt.width !== view.width || rt.height !== view.height) rt.setSize(view.width, view.height)
+    rt.setPosition(view.x, view.y)
+    rt.clear()
+    const anchor = this.gateDragAnchor
+    const target = this.gateDragTarget()
+    const { angle, anchors } = gateRow(anchor.x, anchor.y, target.x, target.y)
+    const layouts = anchors.map(a => gateLayout(a.x, a.y, angle))
+    for (const layout of layouts) {
+      for (const r of layout.rails) {
+        rt.draw(this.gateDragStamp(GATE_RAIL_TEX).setScale(r.length, GATE_DRAW_SCALE).setRotation(angle), r.x - view.x, r.y - view.y)
+      }
+    }
+    for (const p of layouts.flatMap(l => l.posts).sort((a, b) => a.y - b.y)) {
+      rt.draw(this.gateDragStamp(GATE_POST_TEX).setScale(GATE_DRAW_SCALE), p.x - view.x, p.y - view.y)
+    }
+    rt.render()
+  }
+
+  private clearGateDragGhosts() {
+    if (this.gateDragRT) { this.gateDragRT.destroy(); this.gateDragRT = null }
+    for (const s of this.gateDragStamps.values()) s.destroy()
+    this.gateDragStamps.clear()
+    this.gateDragAnchor = null
+  }
+
+  private postTexture(p: PlacedPost, has: (x: number, y: number) => boolean): string {
+    const species = p.species ?? 'post'
+    const orientation = postOrientation(p.x, p.y, species, p.diagonal === true, has)
+    if (orientation === 'horizontal') return species
+    if (orientation === 'vertical') return `${species}_v`
+    return `${species}_upright`
+  }
+
+  private syncPosts() {
+    const stamp = ++this.postStamp
+    this.postKeys.clear()
+    for (const p of state.placedPosts) this.postKeys.add(postKey(p.x, p.y))
+    const has = (x: number, y: number) => this.postKeys.has(postKey(x, y))
+    for (const p of state.placedPosts) {
+      const key = postKey(p.x, p.y)
+      const species = p.species ?? 'post'
+      const orientation = postOrientation(p.x, p.y, species, p.diagonal === true, has)
+      let entry = this.postCollision.get(key)
+
+      if (entry && (entry.orientation !== orientation || entry.species !== species)) {
+        this.removePostCollision(entry)
+        entry = undefined
+      }
+      if (!entry) {
+        const obs = { ...postObstacleBox(p.x, p.y, species, orientation), kind: 'post' as ObstacleKind }
+        this.obstacles.push(obs)
+        entry = { x: p.x, y: p.y, species, orientation, obs, body: this.makePostBlocker(obs), stamp }
+        this.postCollision.set(key, entry)
+      }
+      entry.stamp = stamp
+      const sprite = this.placedPostSprites.get(key)
+      if (sprite) {
+        const tex = this.postTexture(p, has)
+        if (sprite.texture.key !== tex) sprite.setTexture(tex)
+        const baseDrawY = species === 'iron_post' ? p.y - IRON_POST_DRAW_DY : p.y
+        const isWallDiag = species === 'wood_wall' && p.diagonal === true
+        const drawY = isWallDiag ? baseDrawY + this.textures.getFrame('wood_wall_upright').height : baseDrawY
+        if (isWallDiag && sprite.originY !== 1) sprite.setOrigin(0.5, 1)
+        if (sprite.y !== drawY) sprite.setY(drawY)
+        const railSprite = this.postRailSprites.get(key)
+        const wantRail = !!p.rail && (p.species ?? 'post') !== 'wood_wall'
+        if (wantRail && !railSprite) this.postRailSprites.set(key, this.makePostRail(p))
+        else if (!wantRail && railSprite) { railSprite.destroy(); this.postRailSprites.delete(key) }
+      }
+    }
+    for (const [key, entry] of this.postCollision) {
+      if (entry.stamp === stamp) continue
+      this.removePostCollision(entry)
+      this.postCollision.delete(key)
+      this.destroyPostSprites(key)
+      this.spawnParticles(entry.x, entry.y, spriteColors(entry.species))
+    }
+  }
+
+  private static POST_RAIL_DEPTH_ABOVE = POST_GRID + 1
+
+  private railTransform(species: PostSpecies, x: number, y: number, angle: number, length: number) {
+    const tex = `${species}_rail`
+    return {
+      tex,
+      x: x + POST_UPRIGHT_DX + Math.cos(angle) * length / 2,
+      y: y + Math.sin(angle) * length / 2,
+      scaleX: length / this.textures.getFrame(tex).width,
+      rotation: boardAngle(angle),
+    }
+  }
+
+  private makePostRail(p: PlacedPost): Phaser.GameObjects.Sprite {
+    const rail = p.rail!
+    const y = rail.species === 'iron_post' ? p.y - IRON_POST_DRAW_DY : p.y
+    const t = this.railTransform(rail.species, p.x, y, rail.angle, rail.length)
+    return this.add.sprite(t.x, t.y, t.tex).setScale(t.scaleX, 2).setRotation(t.rotation).setDepth(p.y - 8 + Overworld.POST_RAIL_DEPTH_ABOVE)
+  }
+
+  private destroyPostSprites(key: string) {
+    const sprite = this.placedPostSprites.get(key)
+    if (sprite) { sprite.destroy(); this.placedPostSprites.delete(key) }
+    const rail = this.postRailSprites.get(key)
+    if (rail) { rail.destroy(); this.postRailSprites.delete(key) }
+  }
+
+  private removePostCollision(entry: { obs: { x: number; y: number; w: number; h: number; kind: ObstacleKind }; body: MatterJS.BodyType }) {
+    const i = this.obstacles.indexOf(entry.obs)
+    if (i !== -1) this.obstacles.splice(i, 1)
+    this.matter.world.remove(entry.body)
   }
 
   private spawnParticles(x: number, y: number, colors: number[], wave = 0) {
@@ -5934,7 +3495,7 @@ export class Overworld extends Phaser.Scene {
   }
 
   private spawnGoldFloat(x: number, y: number, amount: number) {
-    const startY = y - 12   // start above the source so the text doesn't overlap it
+    const startY = y - 12
     const txt = this.add.bitmapText(x, startY, 'mainSmall', `+${amount} gold`, FONT.cost)
       .setOrigin(0.5, 1)
       .setTint(COLORS.uiGold)
@@ -5948,167 +3509,99 @@ export class Overworld extends Phaser.Scene {
     })
   }
 
-  // Mag refill happens the instant the reload cooldown elapses — not on the next
-  // click — and that's when the ammo is deducted from inventory. gunFullReloadUntil
-  // is nonzero only while a reload is pending, so clearing it self-gates this.
-  // Begin a manual reload if it makes sense: a gun with a clip that isn't full,
-  // not already reloading, and at least one round owned. Charges only the missing
-  // rounds (capped to what's owned) when the timer completes — shares the refill
-  // path with the auto-reload via pendingReloadAmount.
-  private tryStartReload() {
-    this.gun.tryStartReload('colt_ammo')
+  private pushCratesForPlayers(dt: number) {
+    for (const t of aiTargets(undefined)) {
+      if (t.mounted) continue
+      const p = getPlayer(t.peerId)
+      if (!p || (p.moveDirX === 0 && p.moveDirY === 0)) continue
+      const step = (p.moveSpeed() * dt) / 1000
+      this.crates.push(t.x + p.moveDirX * step, t.y + p.moveDirY * step, PLAYER_HALF, p.moveDirX, p.moveDirY)
+    }
   }
 
-  private refillGunIfReloaded() {
-    this.gun.refillIfReloaded(this.registry, 'colt_ammo')
+  private tryHoldSwing() {
+    const pointer = this.input.activePointer
+    if (!pointer.leftButtonDown()) return
+    if (pointer.rightButtonDown()) return
+    if (!getLocalPlayer().playerInWorld) return
+    const ui = this.scene.get('UI') as UI
+    if (ui.isDialogueOpen()) return
+    const drag = ui.getDragController()
+    if (!drag || drag.isHolding()) return
+    if (ui.isPointerOverInventory(pointer.x, pointer.y)) return
+    if (this.postDragAnchor || this.troughDragAnchor || this.gateDragAnchor) return
+    if (this.pendingPipeFrom !== null) return
+    if (state.gameTime - getLocalPlayer().lastSwingAt < CHOP_COOLDOWN_MS) return
+    const world = this.cameras.main.getWorldPoint(pointer.x, pointer.y)
+    const action = this.resolveOverworldAction(world.x, world.y)
+    if (!action || !SUSTAINABLE_KINDS.has(action.kind)) return
+    dispatchClick(this.clickHandlers, action, world.x, world.y)
   }
-
 
   update(_t: number, dt: number) {
-    // Mirror the player sprite's position onto state so autosave captures
-    // where the player actually is, not where they spawned.
-    state.playerX = this.player.x
-    state.playerY = this.player.y
+    const self = getLocalPlayer()
+    self.playerX = this.player.x
+    self.playerY = this.player.y
 
-    // Advance the pausable game clock. This is the ONLY site that advances it.
-    // Overworld.update runs every frame even while an interior scene is open
-    // (entering a building only hides this camera — the scene is never slept),
-    // so the world keeps living inside houses and the clock never double-counts.
-    // Everything below that gates a game mechanic reads state.gameTime, so a
-    // single guard here freezes the entire simulation on pause.
-    if (!state.paused) state.gameTime += dt
-
-    const trooperStep = Math.floor(state.gameTime / 900) % 2 === 1
-    const trooperTex = trooperStep ? 'cavalry_trooper_step' : 'cavalry_trooper'
-    {
-      const leftX = -51134, rightX = -49900, speed = 40
-      const move = state.paused ? 0 : (speed * dt) / 1000
-      for (let ti = 0; ti < this.troopers.length; ti++) {
-        const t = this.troopers[ti]
-        if (t.getData('stationary')) {
-          t.setTexture(t.getData('baseSprite') ?? 'cavalry_trooper')
-          continue
-        }
-        t.setTexture(trooperTex)
-        let dir = t.getData('dir') as number
-        t.x += dir * move
-        if (t.x >= rightX) { t.x = rightX; dir = -1 }
-        else if (t.x <= leftX) { t.x = leftX; dir = 1 }
-        t.setData('dir', dir)
-        t.setFlipX(dir < 0)
-        const sh = this.trooperShadows[ti]
-        if (sh) sh.x = t.x
-      }
+    const simulating = isSimulating()
+    this.tryHoldSwing()
+    if (simulating) {
+      stepBots(dt, (px, py) => this.collidesAt(px, py, undefined, true))
+      stepWorld(dt)
+    } else {
+      advanceClock(dt)
+    }
+    tickSession(dt)
+    syncRooms(this.game)
+    this.syncHonseViews()
+    this.syncHonseRiders()
+    this.drainLocalEvents()
+    if (!self.interior) {
+      self.moveDirX = 0
+      self.moveDirY = 0
     }
 
-    this.refillGunIfReloaded()
-
-
-    // Derive the player's velocity (px/sec) from this frame's position delta, so
-    // bandits can lead their shots. Done before any enemy AI reads it.
     if (dt > 0) {
-      this.playerVX = (this.player.x - this.playerLastX) * 1000 / dt
-      this.playerVY = (this.player.y - this.playerLastY) * 1000 / dt
+      getLocalPlayer().vx = (this.player.x - this.playerLastX) * 1000 / dt
+      getLocalPlayer().vy = (this.player.y - this.playerLastY) * 1000 / dt
     }
     this.playerLastX = this.player.x
     this.playerLastY = this.player.y
 
     const overworldVisible = this.cameras.main.visible
 
-
-
-    // Grow planted saplings into mature trees once enough time has elapsed.
-    // Duration scales with the dev time multiplier so window.speed() speeds it up.
-    const growMs = Overworld.SAPLING_GROW_MS / Math.max(0.01, state.timeMultiplier)
-    for (const t of saplings()) {
-      if (t.plantedAt === undefined) continue
-      if (state.terrainAt(t.x, t.y) !== Terrain.Grass) continue
-      if (state.gameTime - t.plantedAt >= growMs) this.growSapling(t)
-    }
-
-    const leaderMap = state.mounted !== null
-      ? this.rope.getHonseLeaderMap(state.mounted)
+    const overworldTargets = aiTargets(undefined)
+    const mounted = getLocalPlayer().mounted
+    const leaderMap = mounted !== null
+      ? honseLeaderMap(mounted)
       : null
 
-    updateHonses(
+    if (simulating) updateHonses(
       state.honses,
       dt,
       state.gameTime,
-      (px, py, ignoreIdx) => this.collidesAt(px, py, ignoreIdx),
-      (honseIdx) => this.rope.getAllHonseTetherAnchors(honseIdx),
-      state.mounted,
-      { x: this.player.x, y: this.player.y },
-      (honseIdx) => {
-        const leaderIdx = leaderMap?.get(honseIdx)
-        return leaderIdx === undefined ? null : state.honses[leaderIdx]
+      (px, py, ignoreHonseId) => this.collidesAt(px, py, ignoreHonseId),
+      (honseId) => honseTetherAnchors(honseId),
+      mountedHonseIds(),
+      overworldTargets,
+      (honseId) => {
+        const leaderId = leaderMap?.get(honseId)
+        return leaderId === undefined ? null : state.honses.get(leaderId) ?? null
       },
       HORSE_GEAR_SPEEDS[1],
-      (kind, hx, hy) => {
-        let nearest: { x: number; y: number } | null = null
-        let bestDistSq = Infinity
-        for (const t of state.placedTroughs) {
-          if (t.kind !== kind || t.fill <= 0) continue
-          const dx = t.x - hx
-          const dy = t.y - hy
-          const dSq = dx * dx + dy * dy
-          if (dSq < bestDistSq) { bestDistSq = dSq; nearest = { x: t.x, y: t.y } }
-        }
-        return nearest
-      },
-      (kind, tx, ty, max) => {
-        const group = getTroughGroup(state.placedTroughs, tx, ty, kind, WOOD_TILE)
-        let drained = 0
-        for (const g of group) {
-          if (drained >= max) break
-          if (g.fill > 0) {
-            g.fill = 0
-            drained += 1
-          }
-        }
-        if (drained > 0) this.rebuildTroughs()
-        return drained
-      },
-      this.honseRng,
+      nearestFilledTrough,
+      drainTroughGroup,
+      worldRoll,
     )
-    // Enemies freeze while the player is inside an interior — no AI, no damage —
-    // so they can't act against the player who isn't in the world. Future enemy
-    // systems belong inside this guard too.
-    if (state.playerInWorld) {
-      updateCoyotes(state.coyotes, dt, state.gameTime, (px, py) => this.collidesAt(px, py, undefined, true), { x: this.player.x, y: this.player.y }, (i) => this.rope.getCoyoteTetherAnchor(i), state.mounted !== null, this.playerInSafeZone())
-      this.bandits.update(dt)
-      this.updateBullets(dt)
-      // Coyote bite: player within bite radius of a coyote's mouth takes damage,
-      // gated per-coyote by a cooldown. Roped coyotes flee and don't bite.
-      const biteR2 = COYOTE_BITE_RADIUS * COYOTE_BITE_RADIUS
-      for (let i = 0; i < state.coyotes.length; i++) {
-        const c = state.coyotes[i]
-        if (c.dying) continue
-        if (this.rope.getCoyoteTetherAnchor(i)) continue   // leashed: not attacking
-        if (state.gameTime - c.lastBiteAt < COYOTE_BITE_COOLDOWN_MS) continue
-        const m = getCoyoteMouthAnchor(c)
-        const dx = this.player.x - m.x
-        const dy = this.player.y - m.y
-        if (dx * dx + dy * dy <= biteR2) {
-          if (this.damagePlayer(COYOTE_BITE_DAMAGE)) c.lastBiteAt = state.gameTime
-        }
-      }
-      for (let i = 0; i < state.honses.length; i++) {
-        const h = state.honses[i]
-        if (h.mode !== 'charge_dash') continue
-        const t = HONSE_TUNING[h.species]
-        const dx = this.player.x - h.x
-        const dy = this.player.y - h.y
-        if (dx * dx + dy * dy > t.chargeImpactRadius * t.chargeImpactRadius) continue
-        if (this.damagePlayer(t.chargeDamage)) {
-          this.playerKnockbackVx = h.fleeDirX * t.chargeKnockbackV
-          this.playerKnockbackVy = h.fleeDirY * t.chargeKnockbackV
-          this.playerKnockbackUntil = state.gameTime + t.chargeKnockbackMs
-        }
-      }
+    if (simulating) {
+      this.coyotes.simulate(dt)
+      this.bandits.simulate(dt)
     }
-    // Pipe placement ghosts: only while a pipe is held. Drops both markers (and
-    // any pending source) the moment the tool is put away.
-    if (state.inventory[state.selectedInventorySlot]?.type === 'pipe') {
+    this.coyotes.sync()
+    this.bandits.sync()
+    this.updateBullets(dt)
+    if (simulating) this.applyChargeHits(overworldTargets)
+    if (getLocalPlayer().inventory[getLocalPlayer().selectedInventorySlot]?.type === 'pipe') {
       const ptr = this.input.activePointer
       const w = this.cameras.main.getWorldPoint(ptr.x, ptr.y)
       this.updatePipeGhosts(w.x, w.y)
@@ -6117,7 +3610,8 @@ export class Overworld extends Phaser.Scene {
     }
 
     if (this.postDragAnchor) {
-      const stack = state.inventory[state.selectedInventorySlot]
+      const self = getLocalPlayer()
+      const stack = self.inventory[self.selectedInventorySlot]
       if (!stack || (stack.type !== 'post' && stack.type !== 'cedar_post' && stack.type !== 'iron_post' && stack.type !== 'wood_wall')) {
         this.clearPostDragGhosts()
       } else {
@@ -6126,7 +3620,8 @@ export class Overworld extends Phaser.Scene {
     }
 
     if (this.troughDragAnchor) {
-      const stack = state.inventory[state.selectedInventorySlot]
+      const self = getLocalPlayer()
+      const stack = self.inventory[self.selectedInventorySlot]
       if (!stack || stack.type !== this.troughDragKind) {
         this.clearTroughDragGhosts()
       } else {
@@ -6134,41 +3629,38 @@ export class Overworld extends Phaser.Scene {
       }
     }
 
+    if (this.gateDragAnchor) {
+      const self = getLocalPlayer()
+      const stack = self.inventory[self.selectedInventorySlot]
+      if (!stack || stack.type !== 'fence_gate') {
+        this.clearGateDragGhosts()
+      } else {
+        this.updateGateDragGhosts()
+      }
+    }
+
     const ptr = this.input.activePointer
     const dw = this.cameras.main.getWorldPoint(ptr.x, ptr.y)
     if (this.resolveOverworldAction(dw.x, dw.y)?.kind === 'place-deed') {
-      const heldDef = ITEMS[state.inventory[state.selectedInventorySlot]!.type]
+      const self = getLocalPlayer()
+      const heldDef = ITEMS[self.inventory[self.selectedInventorySlot]!.type]
       const cols = heldDef.deedCols ?? 1
       const rows = heldDef.deedRows ?? 1
-      const inRegion = this.deedInRegion(heldDef, dw.x, dw.y)
-      const placeable = inRegion && deedGridPlaceable(dw.x, dw.y, cols, rows, this.plotViews, { obstacles: this.obstacles })
-      drawDeedGhost(this, dw.x, dw.y, cols, rows, placeable, this.plotViews)
+      drawDeedGhost(this, dw.x, dw.y, cols, rows, deedPlaceable(heldDef, dw.x, dw.y))
     } else {
       clearDeedGhost()
     }
 
+    if (simulating) this.resetStrayHonses()
 
-    // Teleport horse back to spawn if left game area
-    for (const h of state.honses) {
-      if (h.tame) continue
-      if (h.x < state.worldBounds.minX + 8 || h.x > state.worldBounds.minX + state.worldBounds.width - 8 || h.y < state.worldBounds.minY + 8 || h.y > state.worldBounds.minY + state.worldBounds.height - 8) {
-        h.x = h.homeX
-        h.y = h.homeY
-        h.vx = 0
-        h.vy = 0
-      }
-    }
-
-    // Horse shove player
-    if (state.mounted === null) {
-      const half = Overworld.PLAYER_HALF
-      for (const h of state.honses) {
+    if (getLocalPlayer().mounted === null) {
+      const half = PLAYER_HALF
+      for (const h of state.honses.values()) {
         if (h.mode === 'charge_dash') continue
         const b = getHonseBodyAABB(h)
         const px = this.player.x
         const py = this.player.y
         if (aabbOverlap(px, py, half, b.x, b.y, b.w, b.h)) {
-          // overlap depth on each axis — pick the smaller and push out that way
           const overlapLeft   = (px + half) - b.x
           const overlapRight  = (b.x + b.w) - (px - half)
           const overlapTop    = (py + half) - b.y
@@ -6184,44 +3676,34 @@ export class Overworld extends Phaser.Scene {
       }
     }
 
-    // Coyote shove player — same push-out as honses, so coyotes feel solid.
     {
-      const half = Overworld.PLAYER_HALF
-      for (const c of state.coyotes) {
-        const b = getCoyoteBodyAABB(c)
-        const px = this.player.x
-        const py = this.player.y
-        if (aabbOverlap(px, py, half, b.x, b.y, b.w, b.h)) {
-          const overlapLeft   = (px + half) - b.x
-          const overlapRight  = (b.x + b.w) - (px - half)
-          const overlapTop    = (py + half) - b.y
-          const overlapBottom = (b.y + b.h) - (py - half)
-          const minX = Math.min(overlapLeft, overlapRight)
-          const minY = Math.min(overlapTop, overlapBottom)
-          if (minX < minY) {
-            this.player.x += overlapLeft < overlapRight ? -minX : minX
-          } else {
-            this.player.y += overlapTop < overlapBottom ? -minY : minY
-          }
-        }
-      }
+      const pushed = this.coyotes.pushOutPlayer(this.player.x, this.player.y, PLAYER_HALF)
+      this.player.x = pushed.x
+      this.player.y = pushed.y
     }
-    for (let i = 0; i < state.honses.length; i++) {
-      const h = state.honses[i]
-      const s = this.honseSprites[i]
+    for (const h of state.honses.values()) {
+      const s = this.honseSprites.get(h.id)
       if (!s) continue
-      const mb = this.honseBodies[i]
+      const mb = this.honseBodies.get(h.id)
       const yOff = HONSE_TUNING[h.species].bodyYOffset
-      if (mb) {
+      if (mb && !simulating) {
+        if (h.id === mounted) {
+          h.x = mb.position.x
+          h.y = mb.position.y - yOff
+        } else {
+          if (mb.isSleeping) { mb.isSleeping = false; (mb as any).sleepCounter = 0 }
+          this.matter.body.setVelocity(mb, { x: h.x - mb.position.x, y: (h.y + yOff) - mb.position.y })
+        }
+      } else if (mb) {
         const knocked = h.dying || state.gameTime < h.knockbackUntil
-        const isFollower = leaderMap?.has(i) ?? false
+        const isFollower = leaderMap?.has(h.id) ?? false
         if (isFollower && !knocked) {
           if (mb.isSleeping) { mb.isSleeping = false; (mb as any).sleepCounter = 0 }
           this.matter.body.setVelocity(mb, { x: h.vx / 60, y: h.vy / 60 })
           h.x = mb.position.x
           h.y = mb.position.y - yOff
         } else {
-          if (i !== state.mounted && !knocked) {
+          if (h.id !== getLocalPlayer().mounted && !knocked) {
             if (mb.isSleeping) { mb.isSleeping = false; (mb as any).sleepCounter = 0 }
             this.matter.body.setVelocity(mb, { x: h.x - mb.position.x, y: (h.y + yOff) - mb.position.y })
           }
@@ -6229,8 +3711,7 @@ export class Overworld extends Phaser.Scene {
           h.y = mb.position.y - yOff
         }
       }
-      // Leash cap: after the body sync so it gets the final word on position.
-      const tethers = this.rope.getAllHonseTetherAnchors(i)
+      const tethers = simulating ? honseTetherAnchors(h.id) : []
       for (const t of tethers) {
         const rx = h.x - t.x
         const ry = h.y - t.y
@@ -6247,9 +3728,9 @@ export class Overworld extends Phaser.Scene {
       s.y = h.y
       s.setDepth(h.y - 8)
       s.setFlipX(h.facingRight)
-      const sh = this.honseShadows[i]
+      const sh = this.honseShadows.get(h.id)
       if (sh) { sh.x = h.x; sh.y = h.y + 12; sh.setDepth(h.y - 9) }
-      const rider = this.honseBanditSprites.get(i)
+      const rider = this.honseBanditSprites.get(h.id)
       if (rider) {
         rider.bandit.setPosition(h.x, h.y + MOUNT_SADDLE_Y).setDepth(h.y - 7)
         rider.manacles.setPosition(h.x, h.y + MOUNT_SADDLE_Y + BANDIT_MANACLE_ICON_DY).setDepth(h.y - 6)
@@ -6265,36 +3746,11 @@ export class Overworld extends Phaser.Scene {
         else if (h.tinted) s.setTint(h.tint); else s.clearTint()
       }
 
-      // Deferred death: once the flash expires on a dying honse, remove it
-      // entirely — sprite, Matter body, and state.
-      if (h.dying && state.gameTime >= h.hurtUntil) {
-        const wasLead = h.isLead
-        const deadHerdId = h.herdId
-        s.destroy()
-        this.honseSprites.splice(i, 1)
-        this.honseShadows[i]?.destroy()
-        this.honseShadows.splice(i, 1)
-        const mb = this.honseBodies[i]
-        if (mb) this.matter.world.remove(mb)
-        this.honseBodies.splice(i, 1)
-        state.honses.splice(i, 1)
-        this.honseLastPrint.delete(i)
-        if (state.mounted !== null && state.mounted > i) state.mounted--
-        if (wasLead) {
-          for (let j = 0; j < state.honses.length; j++) {
-            const candidate = state.honses[j]
-            if (candidate.herdId === deadHerdId && !candidate.dying) {
-              candidate.isLead = true
-              break
-            }
-          }
-        }
-        i--
+      if (simulating && h.dying && state.gameTime >= h.hurtUntil) {
+        this.removeHonse(h)
         continue
       }
 
-
-      // Hit flash: tint red while hurt, restore the coat tint (or none) after.
       if (state.gameTime < h.hurtUntil) {
         s.setTint(0xFF3030)
       } else if (h.tinted) {
@@ -6303,148 +3759,47 @@ export class Overworld extends Phaser.Scene {
         s.clearTint()
       }
 
-
-      const last = this.honseLastPrint.get(i)
+      const last = this.honseLastPrint.get(h.id)
       if (!last) {
-        this.honseLastPrint.set(i, { x: h.x, y: h.y })
+        this.honseLastPrint.set(h.id, { x: h.x, y: h.y })
       } else {
         const pdx = h.x - last.x
         const pdy = h.y - last.y
         if (pdx * pdx + pdy * pdy >= 36 * 36) {
           this.chunkTerrain.stampFootprint(h.x, h.y + 10, COLORS.honseFootprint, 0.7)
-          this.honseLastPrint.set(i, { x: h.x, y: h.y })
+          this.honseLastPrint.set(h.id, { x: h.x, y: h.y })
         }
       }
     }
+    this.honseBells.sync(state.honses)
 
-    for (let i = 0; i < state.coyotes.length; i++) {
-      const c = state.coyotes[i]
-      const s = this.coyoteSprites[i]
-      if (!s) continue
-      s.x = c.x
-      // hop: while in the knockback window, lift the sprite in a sin arc (up then
-      // back down) on top of the slide — a Minecraft-style hit pop. Depth still
-      // sorts on the ground position so the hop doesn't reorder the sprite.
-      let hop = 0
-      if (state.gameTime < c.knockbackUntil) {
-        const t = 1 - (c.knockbackUntil - state.gameTime) / ENEMY_KNOCKBACK_MS
-        hop = Math.sin(t * Math.PI) * ENEMY_HOP_H
-      }
-      s.y = c.y - hop
-      s.setDepth(c.y - 8)
-      s.setFlipX(!c.facingRight)
-      s.setTexture(state.gameTime < c.hurtUntil ? 'coyote_hurt' : 'coyote')
-      if (c.dying && state.gameTime >= c.hurtUntil) {
-        s.destroy()
-        this.coyoteSprites.splice(i, 1)
-        state.coyotes.splice(i, 1)
-        state.carcasses.push({ x: c.x, y: c.y })
-        this.carcassSprites.push(
-          this.add.sprite(c.x, c.y, 'coyote_dead').setScale(2).setDepth(c.y - 8)
-        )
-        i--
-        continue
-      }
-    }
-
-    // Sync dynamic crate bodies    
-    for (let i = 0; i < this.crateBodies.length; i++) {
-      const body = this.crateBodies[i]
-      if (!body || body.isSleeping) continue
-      const c = state.placedCrates[i]
-      if (!c) continue
-      const bx = body.position.x
-      const by = body.position.y
-      // find the obstacle by its current origin (matches c.x/c.y before update)
-      const obs = this.obstacles.find(
-        o => o.kind === 'crate' && o.originX === c.x && o.originY === c.y
-      )
-      // update state entry
-      c.x = bx
-      c.y = by
-      // update sprite
-      const sprite = this.crateSprites[i]
-      if (sprite) {
-        sprite.x = bx
-        sprite.y = by
-        sprite.setDepth(by - 8)
-      }
-      // update obstacle AABB (sized to the container's footprint, not a fixed 8)
-      if (obs) {
-        const fp = this.containerFootprint(c.item ?? 'crate')
-        obs.x = bx - fp.w / 2
-        obs.y = by - fp.h / 2
-        obs.w = fp.w
-        obs.h = fp.h
-        obs.originX = bx
-        obs.originY = by
-      }
-    }
-
-    // Float bob for settled dropped items. Reads the game clock so the bob
-    // freezes on pause with the rest of the world — one clock everywhere.
-    const bobNow = state.gameTime
-    for (const s of this.droppedSprites) {
-      if (!s || !s.getData('settled') || s.getData('attracting')) continue
-      const baseY = s.getData('baseY') as number
-      const phase = s.getData('bobPhase') as number
-      s.y = baseY + Math.sin(bobNow * Overworld.DROP_BOB_SPEED + phase) * Overworld.DROP_BOB_AMP
-    }
+    this.crates.update()
+    this.placedDecor.sync()
+    this.syncGraves()
+    this.gates.update()
 
     this.rope.update()
 
-    for (let ci = 0; ci < this.crateBodies.length; ci++) {
-      const cb = this.crateBodies[ci]
-      const cs = this.crateSprites[ci]
-      const sc = state.placedCrates[ci]
-      if (cb && cs) {
-        cs.x = cb.position.x
-        cs.y = cb.position.y
-        cs.setDepth(cb.position.y - 8)
-        if (sc) { sc.x = cb.position.x; sc.y = cb.position.y }
-      }
-    }
+    updateTumbleweeds(this, this.player.x, this.player.y, PLAYER_HALF)
 
-    // ---- tumbleweeds ----
-    updateTumbleweeds(this, this.player.x, this.player.y, Overworld.PLAYER_HALF)
-
-    // Manual reload (R): top the clip back to full over the gun's reload time,
-    // charging only the rounds actually added.
     if (overworldVisible && Phaser.Input.Keyboard.JustDown(this.rKey)) {
-      this.tryStartReload()
+      submitIntent({ kind: 'reload' })
     }
 
-    if (overworldVisible && Phaser.Input.Keyboard.JustDown(this.devToggleTroughFillKey)) {
+    if (simulating && overworldVisible && Phaser.Input.Keyboard.JustDown(this.devToggleTroughFillKey)) {
       const ptr = this.input.activePointer
       const w = this.cameras.main.getWorldPoint(ptr.x, ptr.y)
-      const T = WOOD_TILE
-      const wb = state.worldBounds
-      const tx = Math.floor((w.x - wb.minX) / T) * T + wb.minX + T / 2
-      const ty = Math.floor((w.y - wb.minY) / T) * T + wb.minY + T / 2
-      const t = state.placedTroughs.find(p => p.x === tx && p.y === ty)
-      if (t) {
-        const group = getTroughGroup(state.placedTroughs, t.x, t.y, t.kind, T)
-        const currentLevel = computeTroughFillLevel(group)
-        const targetLevel = currentLevel === 0 ? TROUGH_FILL_LEVELS : currentLevel - 1
-        const targetFillCount = Math.round((targetLevel * group.length) / TROUGH_FILL_LEVELS)
-        for (let i = 0; i < group.length; i++) group[i].fill = i < targetFillCount ? 1 : 0
-        this.rebuildTroughs()
-      }
+      cycleTroughFill(w.x, w.y)
     }
-
-
 
     if (overworldVisible && Phaser.Input.Keyboard.JustDown(this.eKey)) {
       const ui = this.scene.get('UI') as UI
-      if (state.carriedBandit) {
+      if (getLocalPlayer().carriedBandit) {
         const nearHonse = this.canMount()
         if (nearHonse !== null) {
           this.openCarryHonseMenu(nearHonse)
         } else {
-          if (this.bandits.putDownCarried(this.player.x, this.player.y + 16)) {
-            if (this.carriedBanditSprite) { this.carriedBanditSprite.destroy(); this.carriedBanditSprite = null }
-            if (this.carriedManacleSprite) { this.carriedManacleSprite.destroy(); this.carriedManacleSprite = null }
-          }
+          submitIntent({ kind: 'put-down-bandit' })
         }
       } else if (this.interactMenuTarget) {
         if (ui.isCrateOpen()) ui.closeCrate()
@@ -6469,7 +3824,7 @@ export class Overworld extends Phaser.Scene {
 
     {
       let promptTarget: { x: number; y: number } | null = null
-      if (overworldVisible && !this.interactMenuTarget) {
+      if (overworldVisible && !this.interactMenuTarget && getLocalPlayer().health > 0) {
         const nearest = this.findNearestInteractable(this.player.x, this.player.y)
         if (nearest) promptTarget = { x: nearest.x, y: nearest.y + nearest.promptDy }
       }
@@ -6480,10 +3835,9 @@ export class Overworld extends Phaser.Scene {
       }
     }
 
-    // movement only when overworld is the active view
-    if (overworldVisible && state.mounted !== null) {
-      const h = state.honses[state.mounted]
-      const mountedIdx = state.mounted
+    const localMounted = getLocalPlayer().mounted
+    const mountedHonse = overworldVisible && localMounted !== null ? state.honses.get(localMounted) : undefined
+    if (mountedHonse) {
       let dx = 0
       let dy = 0
       if (this.wasd.A.isDown || this.arrows.left!.isDown) dx -= 1
@@ -6491,14 +3845,12 @@ export class Overworld extends Phaser.Scene {
       if (this.wasd.W.isDown) dy -= 1
       if (this.wasd.S.isDown) dy += 1
       if (dx !== 0 && dy !== 0) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2 }
-      // Acceleration ramp: honse starts at walk speed and builds to gallop
       const reversedX = dx !== 0 && this.mountedLastDx !== 0 && Math.sign(dx) !== Math.sign(this.mountedLastDx)
       const reversedY = dy !== 0 && this.mountedLastDy !== 0 && Math.sign(dy) !== Math.sign(this.mountedLastDy)
       if (reversedX || reversedY) {
         this.mountedRampTime = 0
       }
       if (dx === 0 && dy === 0) {
-        // standing still — reset ramp so she starts from walk on next move
         this.mountedRampTime = 0
       } else {
         this.mountedRampTime = Math.min(this.mountedRampTime + dt, MOUNTED_RAMP_MS)
@@ -6507,24 +3859,22 @@ export class Overworld extends Phaser.Scene {
       this.mountedLastDy = dy
 
       const rampFrac = this.mountedRampTime / MOUNTED_RAMP_MS
-      // Leading a string of roped honses pins travel to a steady pace so the
-      // caravan can't be outrun. Otherwise normal quirt/ramp speed applies.
-      const leadingString = this.rope.getHonseLeaderMap(mountedIdx).size > 0
+      const leadingString = honseLeaderMap(mountedHonse.id).size > 0
       const speed = leadingString
-        ? HORSE_GEAR_SPEEDS[1] * h.speedMul
-        : state.inventory[state.selectedInventorySlot]?.type === 'quirt'
-        ? HORSE_GEAR_SPEEDS[this.horseGear] * h.speedMul
-        : (MOUNTED_SPEED_MIN + (MOUNTED_SPEED_MAX - MOUNTED_SPEED_MIN) * rampFrac) * h.speedMul
+        ? HORSE_GEAR_SPEEDS[1] * mountedHonse.speedMul
+        : getLocalPlayer().inventory[getLocalPlayer().selectedInventorySlot]?.type === 'quirt'
+        ? HORSE_GEAR_SPEEDS[this.horseGear] * mountedHonse.speedMul
+        : (MOUNTED_SPEED_MIN + (MOUNTED_SPEED_MAX - MOUNTED_SPEED_MIN) * rampFrac) * mountedHonse.speedMul
 
-      const tethers = this.rope.getAllHonseTetherAnchors(mountedIdx)
-      if (this.rope.isAttached()) {
-        const leash = this.rope.getLeashAnchor()
+      const tethers = honseTetherAnchors(mountedHonse.id)
+      if (isRopeAttached(LOCAL_PEER_ID, null)) {
+        const leash = leashAnchor(LOCAL_PEER_ID, null)
         if (leash) tethers.push(leash)
       }
       for (const tether of tethers) {
         if (dx === 0 && dy === 0) break
-        const rx = h.x - tether.x
-        const ry = h.y - tether.y
+        const rx = mountedHonse.x - tether.x
+        const ry = mountedHonse.y - tether.y
         const dist = Math.sqrt(rx * rx + ry * ry)
         if (dist > 0.0001) {
           const rNormX = rx / dist
@@ -6542,13 +3892,11 @@ export class Overworld extends Phaser.Scene {
         }
       }
  
-      const mb = this.honseBodies[mountedIdx]
+      const mb = this.honseBodies.get(mountedHonse.id)
       if (mb) {
-
         if (mb.isSleeping) { mb.isSleeping = false; (mb as any).sleepCounter = 0 }
         let vx = (dx * speed) / 60
         let vy = (dy * speed) / 60
-        // If she's touching a rope, cancel velocity partially
         const cp = (this.time.now - this.honseRopeContactAt <= 120) ? this.honseRopeContactPoint : null
         if (cp) {
           let ix = cp.x - mb.position.x
@@ -6563,14 +3911,11 @@ export class Overworld extends Phaser.Scene {
               const lx = line.bx - line.ax, ly = line.by - line.ay
               const llen = Math.sqrt(lx * lx + ly * ly)
               if (llen > 0.0001) {
-                // perpendicular to the line
                 let px = -ly / llen, py = lx / llen
-                // orient it to point the same way as the segment dir (into rope)
                 if (px * ix + py * iy < 0) { px = -px; py = -py }
                 nx = px; ny = py
               }
             }
-            // Blend 50/50: half segment-based (deform), half line-based (barrier).
             const bx = (ix + nx) * 0.5, by = (iy + ny) * 0.5
             const blen = Math.sqrt(bx * bx + by * by)
             if (blen > 0.0001) {
@@ -6591,35 +3936,25 @@ export class Overworld extends Phaser.Scene {
         const maxSq = ROPE_LEASH_LENGTH * ROPE_LEASH_LENGTH
         if (distSq > maxSq) {
           const dist = Math.sqrt(distSq)
-          const outX = rx / dist, outY = ry / dist   // unit vector away from tether
+          const outX = rx / dist, outY = ry / dist
           const v = mb.velocity
-          const outward = v.x * outX + v.y * outY     // >0 means moving further out
+          const outward = v.x * outX + v.y * outY
           if (outward > 0) {
             this.matter.body.setVelocity(mb, { x: v.x - outward * outX, y: v.y - outward * outY })
           }
         }
       }
-      // update her facing from input direction
-      if (dx > 0.001) h.facingRight = true
-      else if (dx < -0.001) h.facingRight = false
-      // lock player sprite to the saddle
-      this.player.x = h.x
-      this.player.y = h.y + MOUNT_SADDLE_Y
-      this.player.setDepth(h.y - 7)
-      if (this.carriedBanditSprite) {
-        this.carriedBanditSprite.setPosition(this.player.x, this.player.y - 16)
-        this.carriedBanditSprite.setDepth(this.player.depth + 1)
-      }
-      if (this.carriedManacleSprite) {
-        this.carriedManacleSprite.setPosition(this.player.x, this.player.y - 16 + BANDIT_MANACLE_ICON_DY)
-        this.carriedManacleSprite.setDepth(this.player.depth + 2)
-      }
-      // the rider casts no separate ground shadow while up on the honse
+      if (dx > 0.001) mountedHonse.facingRight = true
+      else if (dx < -0.001) mountedHonse.facingRight = false
+      this.player.x = mountedHonse.x
+      this.player.y = mountedHonse.y + MOUNT_SADDLE_Y
+      this.player.setDepth(mountedHonse.y - 7)
       this.playerShadow.setVisible(false)
-    } else if (overworldVisible && !this.inPopup) {
-      const speed = (state.playerSpeedOverride ?? PLAYER_SPEED) * (state.carriedBandit ? 0.7 : 1)
+    } else if (overworldVisible && !this.inPopup && getLocalPlayer().health > 0) {
+      const self = getLocalPlayer()
+      const speed = self.moveSpeed()
       const step = (speed * dt) / 1000
-      const knockedBack = state.gameTime < this.playerKnockbackUntil
+      const knockedBack = state.gameTime < self.knockbackUntil
       let dx = 0
       let dy = 0
       if (!knockedBack) {
@@ -6629,43 +3964,19 @@ export class Overworld extends Phaser.Scene {
         if (this.wasd.S.isDown) dy += 1
         if (dx !== 0 && dy !== 0) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2 }
       }
-      // axis-separated movement so the player can slide along obstacle edges
       const collidesAt = (px: number, py: number): boolean => this.collidesAt(px, py)
-      const leash = this.rope.dampenLeash(this.player.x, this.player.y, dx, dy)
+      const leash = dampenLeash(LOCAL_PEER_ID, null, this.player.x, this.player.y, dx, dy)
       dx = leash.dx
       dy = leash.dy
-      // Pushable containers: apply a force toward the player's movement so the
-      // body's mass + friction resist (feels heavy), instead of hard-setting
-      // velocity (which would ignore friction and track the player exactly).
-      if (dx !== 0 || dy !== 0) {
-        const half = Overworld.PLAYER_HALF
-        for (let ci = 0; ci < state.placedCrates.length; ci++) {
-          const c = state.placedCrates[ci]
-          const body = this.crateBodies[ci]
-          if (!body) continue
-          const npx = this.player.x + dx * step
-          const npy = this.player.y + dy * step
-          const fp = this.containerFootprint(c.item ?? 'crate')
-          if (aabbOverlap(npx, npy, half, c.x - fp.w / 2, c.y - fp.h / 2, fp.w, fp.h)) {
-            if (body.isSleeping) { body.isSleeping = false; (body as any).sleepCounter = 0 }
-            const phys = CONTAINER_PHYSICS[c.item ?? 'crate'] ?? DEFAULT_CONTAINER_PHYSICS
-            const f = phys.pushForce * body.mass
-            this.matter.body.applyForce(body, body.position, { x: dx * f, y: dy * f })
-          }
-        }
-      }
-      // Sub-stepped integration so collision is speed-independent. A single
-      // big step (high speed / low framerate) tested only at the destination
-      // makes obstacles reject from farther away — the faster you go, the
-      // bigger the apparent no-go zone. Advancing in small slices (<= half the
-      // player's extent) collides at the same place regardless of speed.
+      self.moveDirX = dx
+      self.moveDirY = dy
       const minX = state.worldBounds.minX + 8
       const maxX = state.worldBounds.minX + state.worldBounds.width - 8
       const minY = state.worldBounds.minY + 8
       const maxY = state.worldBounds.minY + state.worldBounds.height - 8
-      const totalX = dx * step + (knockedBack ? this.playerKnockbackVx * dt / 1000 : 0)
-      const totalY = dy * step + (knockedBack ? this.playerKnockbackVy * dt / 1000 : 0)
-      const slice = Overworld.PLAYER_HALF   // max distance advanced per sub-step
+      const totalX = dx * step + (knockedBack ? self.knockbackVx * dt / 1000 : 0)
+      const totalY = dy * step + (knockedBack ? self.knockbackVy * dt / 1000 : 0)
+      const slice = PLAYER_HALF
       const dist = Math.sqrt(totalX * totalX + totalY * totalY)
       const subSteps = Math.max(1, Math.ceil(dist / slice))
       const incX = totalX / subSteps
@@ -6680,9 +3991,8 @@ export class Overworld extends Phaser.Scene {
           if (!collidesAt(this.player.x, ny)) this.player.y = ny
         }
       }
-      // hard cap: if somehow past leash (e.g. honse moved), snap back to the circle
-      if (this.rope.isAttached()) {
-        const anchor = this.rope.getLeashAnchor()
+      if (isRopeAttached(LOCAL_PEER_ID, null)) {
+        const anchor = leashAnchor(LOCAL_PEER_ID, null)
         if (anchor !== null) {
           const rx = this.player.x - anchor.x
           const ry = this.player.y - anchor.y
@@ -6695,161 +4005,77 @@ export class Overworld extends Phaser.Scene {
           }
         }
       }
-      this.player.setDepth(this.player.y - 8)
+      this.player.setDepth(this.player.y + PLAYER_DEPTH_DY)
       this.playerShadow.setVisible(true)
-      this.playerShadow.setPosition(this.player.x + 4, this.player.y + 8)
-      this.playerShadow.setDepth(this.player.y - 9)
+      this.playerShadow.setPosition(this.player.x + PLAYER_SHADOW.dx, this.player.y + PLAYER_SHADOW.dy)
+      this.playerShadow.setDepth(this.player.y + PLAYER_SHADOW.depthDY)
     }
-    if (this.carriedBanditSprite) {
-      this.carriedBanditSprite.setPosition(this.player.x, this.player.y - 16)
-      this.carriedBanditSprite.setDepth(this.player.depth + 1)
-    }
-    if (this.carriedManacleSprite) {
-      this.carriedManacleSprite.setPosition(this.player.x, this.player.y - 16 + BANDIT_MANACLE_ICON_DY)
-      this.carriedManacleSprite.setDepth(this.player.depth + 2)
-    }
+    this.carriedView.sync(this.player.x, this.player.y, this.player.depth)
+    if (simulating) this.pushCratesForPlayers(dt)
 
-    // Game clock drives every downstream timer in this block: decor/tree cull
-    // throttle (lastDecorCullAt), producer + workshop ticks (lastItemTickAt),
-    // pipe transfer (lastPipeTickAt via runPipeTicks), and the dropped-item
-    // pickup delay (pickupAt). All of those stamps are also game-time, so they
-    // freeze together on pause.
     const now = state.gameTime
     const px = this.player.x
     const py = this.player.y
 
-    // Bake terrain chunks entering view EVERY frame so a chunk can never scroll
-    // into view unbaked regardless of camera speed. Cheap (flat 2D stamps), so
-    // it isn't throttled. Freeing far chunks rides the cull throttle below.
     this.chunkTerrain.bakeVisible()
 
-    // ---- decor + tree culling ----
     if (now - this.lastDecorCullAt >= DECOR_CULL_INTERVAL_MS) {
-      this.cullDecor()
-      this.cullPosts()
-      this.cullTrees()
-      this.cullBushes()
-      this.cullRocks()
+      this.cullWorld()
       this.chunkTerrain.freeFar()
       this.lastDecorCullAt = now
     }
 
-    // auto-close the crate panel if the player walks out of reach. 
-    if (overworldVisible) {
-      const ui = this.scene.get('UI') as UI
-      const cratePos = ui.openCratePos()
-      if (cratePos) {
-        const dx = px - cratePos.x
-        const dy = py - cratePos.y
-        if (dx * dx + dy * dy > CRATE_RANGE * CRATE_RANGE) ui.closeCrate()
-      }
-      if (this.interactMenuTarget) {
-        const dx = px - this.interactMenuTarget.x
-        const dy = py - this.interactMenuTarget.y
-        if (dx * dx + dy * dy > this.interactMenuTarget.rangeSq) {
-          if (ui.isCrateOpen()) ui.closeCrate()
-          this.closeInteractMenu()
-        }
-      }
+    if (overworldVisible && this.interactMenuTarget) {
+      const dx = px - this.interactMenuTarget.x
+      const dy = py - this.interactMenuTarget.y
+      if (dx * dx + dy * dy > this.interactMenuTarget.rangeSq) this.closeInteractMenu()
     }
 
-    // pickup any revealed coins the player has walked over. Blocked while
-    // mounted — you must be on foot to collect, so riding past loot leaves it.
-    if (overworldVisible && state.mounted === null && state.revealedItems.length > 0) {
-      const pickSq = Overworld.PICKUP_RADIUS * Overworld.PICKUP_RADIUS
-      for (let i = state.revealedItems.length - 1; i >= 0; i--) {
-        const r = state.revealedItems[i]
-        const dx = r.x - px
-        const dy = r.y - py
-        if (dx * dx + dy * dy > pickSq) continue
-        state.revealedItems.splice(i, 1)
-        const key = `${r.x},${r.y}`
-        const sprite = this.revealedSprites.get(key)
-        if (sprite) { sprite.destroy(); this.revealedSprites.delete(key) }
-        state.addGold(r.reward, this.registry)
-        this.spawnGoldFloat(r.x, r.y, r.reward)
+    const localPlayer = getLocalPlayer()
+    for (const coin of localPlayer.coinPickups) this.spawnGoldFloat(coin.x, coin.y, coin.reward)
+    localPlayer.coinPickups.length = 0
+    if (simulating) {
+      for (const hit of sharedState.takeHonseHits()) {
+        const h = state.honses.get(hit.honseId)
+        if (h) this.damageHonse(h, hit.damage, hit.fromX, hit.fromY)
       }
     }
-
-    // While mounted the loot magnet is off (drops are uncollectable on
-    // horseback). Clear any attract flag left set at the moment of mounting so
-    // those sprites resume their normal bob instead of freezing mid-pull.
-    if (state.mounted !== null) {
-      for (const s of this.droppedSprites) {
-        if (s && s.getData('attracting')) s.setData('attracting', false)
-      }
+    for (const plotId of sharedState.takeDepotPayouts()) {
+      const view = this.plotViews.get(plotId)
+      if (view) this.spawnParticles(view.x, view.y - 20, DEPOT_PAYOUT_COLORS)
     }
 
-    // pickup any dropped items the player has walked over with loot magnet.
-    // Blocked while mounted — no attraction, no collection; drops sit inert
-    // until the player dismounts.
-    if (overworldVisible && state.mounted === null && state.droppedItems.length > 0) {
-      const pickSq = Overworld.PICKUP_RADIUS * Overworld.PICKUP_RADIUS
-      const attractSq = Overworld.PICKUP_ATTRACT_RADIUS * Overworld.PICKUP_ATTRACT_RADIUS
-      for (let i = state.droppedItems.length - 1; i >= 0; i--) {
-        const d = state.droppedItems[i]
-        const sprite = this.droppedSprites[i]
-        // respect the post-drop pickup delay so fresh drops don't vanish underfoot
-        if (sprite && now < (sprite.getData('pickupAt') as number)) continue
-        const dx = px - d.x
-        const dy = py - d.y
-        const distSq = dx * dx + dy * dy
+    this.syncPlots()
+    this.pipeViews.sync(state.pipes.values())
+    for (const c of sharedState.takeTileChanges()) this.chunkTerrain.markTileDirty(c.x, c.y)
+    this.syncPosts()
+    this.syncTroughs()
+    this.syncTreeChops()
+    this.syncRocks()
+    this.dugViews.sync(state.dugSpots)
+    this.revealedViews.sync(state.revealedItems)
+    this.digViews.sync(sharedState.pendingDigs)
+    this.remotePlayers.sync()
+    this.drops.sync()
 
-        // outside attract range — leave it floating
-        if (distSq > attractSq) {
-          if (sprite) sprite.setData('attracting', false)
-          continue
-        }
-
-        if (distSq > pickSq) {
-          if (sprite) {
-            // only magnet what the player can actually take 
-            if (state.roomFor(d.stack) <= 0) {
-              sprite.setData('attracting', false)
-              continue
-            }
-            sprite.setData('attracting', true)
-            sprite.x += dx * Overworld.PICKUP_ATTRACT_EASE
-            sprite.y += dy * Overworld.PICKUP_ATTRACT_EASE
-            d.x = sprite.x
-            d.y = sprite.y
-          }
-          continue
-        }
-
-        const added = state.inventoryAddAnywhere(d.stack)
-        if (added > 0) {
-          this.registry.events.emit('inventory-changed')
-          // Pickup toast — uses `added` (what actually fit), not d.stack.count.
-          // The buried-coin path at ~line 4771 stays out of this: that's gold,
-          // already handled by spawnGoldFloat. This is item pickups only.
-          this.registry.events.emit('item-picked-up', { type: d.stack.type, count: added })
-        }
-        if (d.stack.count <= 0) {
-          state.droppedItems.splice(i, 1)
-          this.droppedSprites[i]?.destroy()
-          this.droppedSprites.splice(i, 1)
-        }
-      }
+    if (getLocalPlayer().health === 0) {
+      if (simulating) this.npcs.simulate(dt)
+      this.npcs.sync()
+      return
     }
 
-    // Door zone check
     let inAnyDoorZone = false
-    for (let i = 0; i < state.plots.length; i++) {
-      const plot = state.plots[i]
+    for (const plot of state.plots.values()) {
       if (plot.built === 'empty') continue
-      const view = this.plotViews[i]
+      const view = this.plotView(plot.id)
       if (overworldVisible && Math.abs(px - view.x) < 16 && Math.abs(py - view.y) < 16) {
         inAnyDoorZone = true
         if (!this.doorCheckBlocked) {
-          this.enterPlotInterior(i, plot.built)
+          this.enterPlotInterior(plot.id, plot.built)
           return
         }
       }
     }
-    // world structures use the same door-zone size as plots, but shops are
-    // visually wider (mirrored copy to the right) so their door zone extends
-    // to cover both halves.
     for (let i = 0; i < state.worldStructures.length; i++) {
       const s = state.worldStructures[i]
       const inZone = overworldVisible && (
@@ -6881,7 +4107,6 @@ export class Overworld extends Phaser.Scene {
         }
       }
     }
-    // standalone world wells — walk up to open, same as plot wells
     for (let i = 0; i < state.worldWells.length; i++) {
       const wl = state.worldWells[i]
       if (overworldVisible && Math.abs(px - wl.x) < 16 && Math.abs(py - wl.y) < 16) {
@@ -6894,157 +4119,29 @@ export class Overworld extends Phaser.Scene {
     }
     if (!inAnyDoorZone) this.doorCheckBlocked = false
 
-    for (let i = 0; i < state.plots.length; i++) {
-      const plot = state.plots[i]
-      if (plot.built === 'empty') continue
-      const def = BUILDINGS[plot.built]
-      if (def.smelting) tickSmeltingPlot(plot, i, state.gameTime, def.smelting)
+    const inSafe = this.playerInSafeZone()
+    if (this.wasInSafeZone && !inSafe) {
+      self.respawnX = this.playerLastX
+      self.respawnY = this.playerLastY
+      if (simulating && localState.currentSlotId) saveWorld(localState.currentSlotId)
+    }
+    this.wasInSafeZone = inSafe
 
-      if (def.producesItem && def.itemTickMs) {
-        const itemTick = getEffectiveTickMs(def.itemTickMs, plot.level)
-        const cap = getStorageCap(plot.level)
+    if (!self.heartsRevealed && !inSafe) {
+      self.heartsRevealed = true
 
-        const blockedSameType = plot.output !== null && plot.output.type === def.producesItem && plot.output.count >= cap
-        const blockedDiffType = plot.output !== null && plot.output.type !== def.producesItem
-        const slotFull = blockedSameType || blockedDiffType
-        if (slotFull) {
-          // hold the timer so the next item lands immediately when slot is freed
-          plot.lastItemTickAt = now
-        } else {
-          const elapsedI = now - plot.lastItemTickAt
-          const fullItemTicks = Math.floor(elapsedI / itemTick)
-          if (fullItemTicks > 0) {
-            const have = plot.output?.count ?? 0
-            const room = cap - have
-            const add = Math.min(room, fullItemTicks)
-            if (add > 0) {
-              if (plot.output && plot.output.type === def.producesItem) {
-                plot.output.count += add
-              } else {
-                plot.output = { type: def.producesItem, count: add }
-              }
-            }
-            plot.lastItemTickAt += fullItemTicks * itemTick
-          }
-        }
-      }
-
-      // ---- workshop auto-craft tick ----
-      // When a workshop has auto-craft toggled ON (in its interior) and a valid
-      // recipe in its inputs with room in its output slot, it crafts on a timer
-      // so the output buffers up unattended for pipes or the player to drain.
-      // When auto-craft is OFF it's a plain crafting table — the player pulls
-      // each craft by hand in the interior, and this tick does nothing.
-      if (plot.built === 'workshop' && plot.autoCraft) {
-        const preview = previewCraft(i)
-        if (preview === null) {
-          // no valid recipe — hold the timer so crafting starts fresh
-          plot.lastItemTickAt = now
-        } else {
-          // check output slot has room for this craft's result
-          const cap = getPlotSlotCap(plot, preview.type)
-          const out = plot.craftOutput
-          const blockedDiffType = !!out && out.type !== preview.type
-          const blockedFull = !!out && out.type === preview.type && out.count + preview.count > cap
-          if (blockedDiffType || blockedFull) {
-            plot.lastItemTickAt = now
-          } else {
-            const craftMs = getEffectiveTickMs(BUILDINGS.workshop.tickMs, plot.level)
-            const elapsed = now - plot.lastItemTickAt
-            if (elapsed >= craftMs) {
-              const result = consumeCraft(i)
-              if (result) {
-                if (plot.craftOutput && plot.craftOutput.type === result.type) {
-                  plot.craftOutput.count += result.count
-                } else {
-                  plot.craftOutput = result
-                }
-              }
-              plot.lastItemTickAt += craftMs
-            }
-          }
-        }
-      }
+      this.registry.set('inCombat', true)
     }
 
-    // ---- standalone world well fill ---- fills to WORLD_WELL_CAP, then idles
-    const wellTick = BUILDINGS.well.itemTickMs!
-    for (const wl of state.worldWells) {
-      if (wl.water >= WORLD_WELL_CAP) {
-        // hold the timer so the next water lands a full interval after a take
-        wl.lastTickAt = now
-        continue
-      }
-      const elapsed = now - wl.lastTickAt
-      const ticks = Math.floor(elapsed / wellTick)
-      if (ticks > 0) {
-        wl.water = Math.min(WORLD_WELL_CAP, wl.water + ticks)
-        wl.lastTickAt += ticks * wellTick
-      }
-    }
-
-    // ---- pipe item transfer ----
-    this.runPipeTicks(now)
-
-    if (!state.heartsRevealed) {
-      const px2 = this.player.x, py2 = this.player.y
-      let inSafe = false
-      for (const z of this.safeZones) {
-        if (px2 >= z.x && px2 <= z.x + z.w && py2 >= z.y && py2 <= z.y + z.h) { inSafe = true; break }
-      }
-      if (!inSafe) {
-        state.heartsRevealed = true
-        this.inCombat = true
-        this.registry.set('inCombat', true)
-      }
-    }
-
-    this.updateLieutenants()
-    this.checkDepotOrders()
-    state.expireTempHearts(this.registry)
+    if (simulating) this.npcs.simulate(dt)
+    this.npcs.sync()
   }
 
-  private moveLieutenantToward(lt: Overworld['lieutenants'][number], tx: number, ty: number, speed: number): number {
-    const dx = tx - lt.sprite.x
-    const dy = ty - lt.sprite.y
-    const dist = Math.sqrt(dx * dx + dy * dy)
-    if (dist < 0.001) return dist
-    const step = Math.min(speed, dist)
-    const nx = dx / dist, ny = dy / dist
-    lt.sprite.x += nx * step
-    lt.sprite.y += ny * step
-    lt.mount.x = lt.sprite.x
-    lt.mount.y = lt.sprite.y + LT_MOUNT_OFFSET_Y
-    lt.shadow.x = lt.sprite.x
-    lt.shadow.y = lt.mount.y + LT_SHADOW_OFFSET_Y
-    lt.sprite.setDepth(lt.sprite.y)
-    lt.mount.setDepth(lt.sprite.y - 1)
-    lt.shadow.setDepth(lt.sprite.y - 2)
-    lt.sprite.setFlipX(nx < 0)
-    lt.mount.setFlipX(nx >= 0)
-    return dist
-  }
-
-  private nearestPatrolIndex(lt: Overworld['lieutenants'][number]): number {
-    if (lt.patrol.length === 0) return 0
-    let best = 0
-    let bestDist = Infinity
-    for (let i = 0; i < lt.patrol.length; i++) {
-      const wp = lt.patrol[i]
-      const dx = wp.x - lt.sprite.x
-      const dy = wp.y - lt.sprite.y
-      const d = dx * dx + dy * dy
-      if (d < bestDist) { best = i; bestDist = d }
-    }
-    return best
-  }
-
-  private buildDepotBubbles(plotIndex: number) {
-    const old = this.depotBubbles.get(plotIndex)
-    if (old) { old.destroy(); this.depotBubbles.delete(plotIndex) }
-    const plot = state.plots[plotIndex]
+  private buildDepotBubbles(plot: PlotState) {
+    const old = this.depotBubbles.get(plot.id)
+    if (old) { old.container.destroy(); this.depotBubbles.delete(plot.id) }
     if (!plot.depotOrder || plot.depotOrder.length === 0) return
-    const view = this.plotViews[plotIndex]
+    const view = this.plotView(plot.id)
     const bubbleY = view.y - 76
     const spacing = 44
     const totalW = (plot.depotOrder.length - 1) * spacing
@@ -7065,174 +4162,7 @@ export class Overworld extends Phaser.Scene {
       const icon = this.add.sprite(bx, 0, def.sprite).setScale(def.scale)
       container.add([bgShadow, tailShadow, bg, tail, icon])
     }
-    this.depotBubbles.set(plotIndex, container)
+    this.depotBubbles.set(plot.id, { container, order: plot.depotOrder })
   }
 
-  private checkDepotOrders() {
-    for (let i = 0; i < state.plots.length; i++) {
-      const plot = state.plots[i]
-      if (plot.built !== 'depot' || !plot.depotOrder || !plot.depotContents) continue
-      let fulfilled = true
-      for (const req of plot.depotOrder) {
-        let have = 0
-        for (const slot of plot.depotContents) {
-          if (slot && slot.type === req.type) have += slot.count
-        }
-        if (have < req.count) { fulfilled = false; break }
-      }
-      if (!fulfilled) continue
-      for (const req of plot.depotOrder) {
-        let need = req.count
-        for (let s = 0; s < plot.depotContents.length && need > 0; s++) {
-          const slot = plot.depotContents[s]
-          if (!slot || slot.type !== req.type) continue
-          const take = Math.min(slot.count, need)
-          slot.count -= take
-          need -= take
-          if (slot.count <= 0) plot.depotContents[s] = null
-        }
-      }
-      let payout = 0
-      for (const req of plot.depotOrder) {
-        const sellPrice = ITEMS[req.type].sellPrice ?? 0
-        payout += sellPrice * req.count
-      }
-      state.addGold(payout, this.registry)
-      const view = this.plotViews[i]
-      this.spawnParticles(view.x, view.y - 20, [0xFFD700, 0xDAA520, 0xB8860B])
-      plot.depotOrder = rollDepotOrder()
-      this.buildDepotBubbles(i)
-    }
-  }
-
-  private executeWorldCommand(cmd: WorldCommand) {
-    const entry = this.scriptedNpcs.get(cmd.npcId)
-    if (!entry) return
-    if (cmd.kind === 'npc_set_sprite') {
-      entry.sprite.setData('baseSprite', cmd.sprite)
-      entry.sprite.setTexture(cmd.sprite)
-      return
-    }
-    if (cmd.kind === 'npc_walk_to') {
-      const speed = cmd.speed ?? 60
-      const dx = cmd.x - entry.sprite.x
-      const dy = cmd.y - entry.sprite.y
-      const dist = Math.hypot(dx, dy)
-      const duration = (dist / speed) * 1000
-      entry.sprite.setFlipX(dx < 0)
-      const then = cmd.then
-      this.tweens.add({
-        targets: entry.sprite,
-        x: cmd.x, y: cmd.y,
-        duration,
-        onUpdate: () => { entry.sprite.setDepth(entry.sprite.y) },
-        onComplete: () => { if (then) this.executeWorldCommand(then) },
-      })
-      this.tweens.add({
-        targets: entry.shadow,
-        x: cmd.x, y: cmd.y + 18,
-        duration,
-        onUpdate: () => { entry.shadow.setDepth(entry.shadow.y - 1) },
-      })
-      return
-    }
-    if (cmd.kind === 'npc_despawn') {
-      entry.sprite.setVisible(false)
-      entry.shadow.setVisible(false)
-      if (entry.obstacle) {
-        const idx = this.obstacles.indexOf(entry.obstacle)
-        if (idx >= 0) this.obstacles.splice(idx, 1)
-      }
-      if (entry.body) this.matter.world.remove(entry.body)
-      const npcIdx = state.npcs.findIndex(n => n.x === entry.spawnX && n.y === entry.spawnY)
-      if (npcIdx >= 0) state.npcs.splice(npcIdx, 1)
-      this.scriptedNpcs.delete(cmd.npcId)
-      return
-    }
-  }
-
-  private updateLieutenants() {
-    if (this.preInteriorPos) return
-    for (const lt of this.lieutenants) {
-      const zone = this.safeZones[lt.safeZoneIndex]
-      if (!zone) continue
-      const px = this.player.x, py = this.player.y
-      const insideZone = px >= zone.x && px <= zone.x + zone.w && py >= zone.y && py <= zone.y + zone.h
-
-      if (lt.mode === 'patrol') {
-        if (lt.patrol.length > 0) {
-          const wp = lt.patrol[lt.patrolIndex]
-          const dist = this.moveLieutenantToward(lt, wp.x, wp.y, LT_PATROL_SPEED)
-          if (dist < 4) {
-            lt.patrolIndex = (lt.patrolIndex + 1) % lt.patrol.length
-          }
-        }
-        if (insideZone && !(lt.oneTime && lt.intercepted)) {
-          lt.mode = 'intercept'
-        }
-      }
-
-      if (lt.mode === 'intercept') {
-        if (!insideZone) {
-          lt.mode = 'return'
-        } else {
-          const dx = px - lt.sprite.x
-          const dy = py - lt.sprite.y
-          const dist = Math.sqrt(dx * dx + dy * dy)
-          if (dist < 120) {
-          lt.mode = 'talk'
-          const ui = this.scene.get('UI') as UI
-          if (!ui.isDialogueOpen()) {
-            const farewellLine = { text: 'Good day to you.', speaker: 'Lt. Harrison' }
-            const closingLines = [
-              { text: "I'd advise you to call on Major Arnold before you push any further west, sir. There was a Comanche party near the Brazos not a week ago.", speaker: 'Lt. Harrison' },
-              { text: "They took stock from a family on Denton Creek. If you're bound out that way I'd suggest waiting on a party going the same road.", speaker: 'Lt. Harrison', options: [
-                { label: 'Thanks.', act: () => this.registry.events.emit('open-dialogue', [farewellLine]) },
-                { label: '...', act: () => this.registry.events.emit('open-dialogue', [farewellLine]) },
-              ]},
-            ]
-            const afterWestPointers = [
-              { text: 'Both of us strange men in a strange country. What is your business?', speaker: 'Lt. Harrison', options: [
-                { label: "I'm settling nearby.", act: () => this.registry.events.emit('open-dialogue', closingLines) },
-                { label: 'Just doing business.', act: () => this.registry.events.emit('open-dialogue', closingLines) },
-              ]},
-            ]
-            this.registry.events.emit('open-dialogue', [
-              { text: 'Good morning, sir. Lieutenant Harrison, Second Dragoons. May I ask your business at this post?', speaker: 'Lt. Harrison', options: [
-                { label: 'West Pointers. I never.', act: () => this.registry.events.emit('open-dialogue', afterWestPointers) },
-                { label: "I'm settling nearby.", act: () => this.registry.events.emit('open-dialogue', closingLines) },
-                { label: 'Just doing business.', act: () => this.registry.events.emit('open-dialogue', closingLines) },
-              ]},
-            ])
-          }
-        } else {
-          this.moveLieutenantToward(lt, px, py, LT_RIDE_SPEED)
-        }
-        }
-      }
-
-      if (lt.mode === 'talk') {
-        const ui = this.scene.get('UI') as UI
-        if (!ui.isDialogueOpen()) {
-          state.lieutenantInterceptedFW = true
-          lt.intercepted = true
-          lt.mode = 'return'
-        }
-      }
-
-      if (lt.mode === 'return') {
-        if (lt.patrol.length > 0) {
-          const target = lt.patrol[lt.patrolIndex]
-          const dist = this.moveLieutenantToward(lt, target.x, target.y, LT_RIDE_SPEED)
-          if (dist < 4) {
-            lt.patrolIndex = this.nearestPatrolIndex(lt)
-            lt.mode = 'patrol'
-          }
-        } else {
-          const dist = this.moveLieutenantToward(lt, lt.homeX, lt.homeY, LT_RIDE_SPEED)
-          if (dist < 4) lt.mode = 'patrol'
-        }
-      }
-    }
-  }
 }

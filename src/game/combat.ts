@@ -1,22 +1,23 @@
 import Phaser from 'phaser'
 import { state } from './state'
-import { TOOL_RANGE } from './ItemActionController'
-import { ITEMS } from '../items/types'
-import { makeRng } from '../world/gen'
+import { ITEMS, GUN_AMMO_ITEM, type ItemDef, type ItemStack, type ItemType } from '../items/types'
+import { localRoll, worldRoll } from './rng'
 import { outlineIcon } from '../ui/iconOutline'
-import { listEnemies, type EnemyRef } from '../world/enemy'
-import { startBanditRetreat, BANDIT_KNOCKBACK, BANDIT_KNOCKBACK_MS } from '../world/bandit'
+import type { EnemyRef } from '../world/enemy'
+import { startBanditRetreat, BANDIT_KNOCKBACK, BANDIT_KNOCKBACK_MS, BANDIT_SPREAD } from '../world/bandit'
 import type { Bandit } from '../world/bandit'
-
-// ---- visual effect helpers (scene-agnostic) ----
-// These take a Phaser.Scene instead of living on a specific scene, so any scene
-// (overworld, walkable interior, future barns) renders identical feedback.
+import { type PeerId, type PlayerState } from './playerState'
+import { sharedState, type EntityId } from './sharedState'
+import { aiTargets, mountedHonseIds } from './aiTargets'
+import { spookHonsesFromShot } from '../world/honse'
+import { formatGameTime } from './worldSim'
+import { HOURGLASS_SPRITE, HOURGLASS_SCALE } from '../ui/hourglass'
 
 export function spawnCrumbWave(scene: Phaser.Scene, x: number, y: number, color: number) {
   const COUNT = 6
   for (let i = 0; i < COUNT; i++) {
-    const angle = (Math.PI / 6) + Math.random() * (Math.PI * 2 / 3)
-    const speed = 8 + Math.random() * 8
+    const angle = (Math.PI / 6) + localRoll() * (Math.PI * 2 / 3)
+    const speed = 8 + localRoll() * 8
     const dx = Math.cos(angle) * speed
     const dy = -Math.sin(angle) * speed
     const p = scene.add.rectangle(x, y - 2, 2, 2, color).setDepth(1001)
@@ -26,7 +27,7 @@ export function spawnCrumbWave(scene: Phaser.Scene, x: number, y: number, color:
       targets: p,
       x: landX,
       y: landY,
-      duration: 300 + Math.random() * 80,
+      duration: 300 + localRoll() * 80,
       ease: 'Quad.easeOut',
       onComplete: () => {
         p.setPosition(landX, landY)
@@ -46,11 +47,11 @@ export function spawnCrumbs(scene: Phaser.Scene, x: number, y: number, color: nu
 export function spawnParticles(scene: Phaser.Scene, x: number, y: number, colors: number[], wave = 0) {
   const PARTICLE_COUNT = 12
   for (let i = 0; i < PARTICLE_COUNT; i++) {
-    const angle = (Math.PI / 6) + Math.random() * (Math.PI * 2 / 3)
-    const speed = 12 + Math.random() * 10 + wave * 3
+    const angle = (Math.PI / 6) + localRoll() * (Math.PI * 2 / 3)
+    const speed = 12 + localRoll() * 10 + wave * 3
     const dx = Math.cos(angle) * speed
     const dy = -Math.sin(angle) * speed
-    const color = colors[Math.floor(Math.random() * colors.length)]
+    const color = colors[Math.floor(localRoll() * colors.length)]
     const p = scene.add.rectangle(x, y - 4, 3, 3, color).setDepth(4)
     const landX = Math.floor(x + dx)
     const landY = Math.floor(y + dy + 12)
@@ -58,7 +59,7 @@ export function spawnParticles(scene: Phaser.Scene, x: number, y: number, colors
       targets: p,
       x: landX,
       y: landY,
-      duration: 400 + Math.random() * 100,
+      duration: 400 + localRoll() * 100,
       ease: 'Quad.easeOut',
       onComplete: () => {
         p.setPosition(landX, landY)
@@ -68,29 +69,28 @@ export function spawnParticles(scene: Phaser.Scene, x: number, y: number, colors
   }
 }
 
-// ---- gun controller ----
-// Owns all gun state (ammo, reload timing, slot tracking, the bullet stream's
-// seeded RNG, and the live bullets). One instance per scene that fires guns.
-// The bullet *consequence* (what a bullet hits and what that does) differs by
-// scene population, so each scene supplies an onHit callback; everything else —
-// fire cadence, ammo, reload, spawning, movement, despawn — is shared here.
-
 export const BULLET_SPEED = 720
+const BULLET_DEPTH = 50000
+
+export const BULLET_DAMAGE = 5
+export const BULLET_HIT_RADIUS = 24
+
+export const BULLET_RANGE = 900
+export const PLAYER_IFRAME_MS = 1000
+export const OVERWORLD_BULLET_W = 8
+export const OVERWORLD_BULLET_H = 3
+export const INTERIOR_BULLET_W = 9
+export const INTERIOR_BULLET_H = 4
 
 export interface Bullet {
+  id: EntityId
   x: number
   y: number
   vx: number
   vy: number
-  sprite: Phaser.GameObjects.Sprite
-  fromBandit: boolean
-}
-
-export interface BulletBounds {
-  left: number
-  right: number
-  top: number
-  bottom: number
+  owner: PeerId | null
+  space: string | null
+  travelled: number
 }
 
 export const ENEMY_KNOCKBACK = 250
@@ -98,7 +98,9 @@ export const ENEMY_KNOCKBACK_MS = 200
 export const ENEMY_HURT_MS = 400
 export const ENEMY_DEATH_MS = 200
 export const ENEMY_HOP_H = 8
-export const CHOP_COOLDOWN_MS = 0
+export const CHOP_COOLDOWN_MS = 400
+const AXE_MELEE_DAMAGE = 3
+const PICK_MELEE_DAMAGE = 1
 
 export function damageEnemy(ref: EnemyRef, amount: number, fromX: number, fromY: number, ignoreInvuln = false, melee = false): boolean {
   const e = ref.enemy
@@ -115,7 +117,7 @@ export function damageEnemy(ref: EnemyRef, amount: number, fromX: number, fromY:
   if (ref.kind === 'bandit') {
     const bandit = e as Bandit
     bandit.active = true
-    bandit.returningHome = false   // shot mid-return → abort walk-back, re-engage
+    bandit.returningHome = false
   }
   e.vx = kx * kb
   e.vy = ky * kb
@@ -129,204 +131,190 @@ export function damageEnemy(ref: EnemyRef, amount: number, fromX: number, fromY:
   return true
 }
 
-export function tryAxeEnemy(
-  playerX: number, playerY: number,
-  clickX: number, clickY: number,
-  damage: number, lastChopAt: number,
-): { hit: boolean; newChopAt: number } {
-  if (state.gameTime - lastChopAt < CHOP_COOLDOWN_MS) return { hit: false, newChopAt: lastChopAt }
-  const dx = clickX - playerX
-  const dy = clickY - playerY
-  if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return { hit: false, newChopAt: lastChopAt }
-  const M = 14
-  for (const ref of listEnemies(state.coyotes, state.bandits)) {
-    if (ref.enemy.dying) continue
-    const b = ref.body
-    if (clickX < b.x - M || clickX > b.x + b.w + M) continue
-    if (clickY < b.y - M || clickY > b.y + b.h + M) continue
-    if (!damageEnemy(ref, damage, playerX, playerY, false, true)) continue
-    return { hit: true, newChopAt: state.gameTime }
-  }
-  return { hit: false, newChopAt: lastChopAt }
+export function knockbackHop(knockbackUntil: number): number {
+  if (state.gameTime >= knockbackUntil) return 0
+  const t = 1 - (knockbackUntil - state.gameTime) / ENEMY_KNOCKBACK_MS
+  return Math.sin(t * Math.PI) * ENEMY_HOP_H
 }
 
-export class GunController {
-  // Magazine + reload state is shared across all scenes, so it lives on `state`
-  // and these accessors proxy to it. One clip, persistent whether you're in the
-  // overworld or an interior. Bullets and the seeded RNG stay per-instance.
-  get gunAmmo() { return state.gunAmmo }
-  set gunAmmo(v) { state.gunAmmo = v }
-  get lastFireAt() { return state.lastFireAt }
-  set lastFireAt(v) { state.lastFireAt = v }
-  get gunFullReloadUntil() { return state.gunFullReloadUntil }
-  set gunFullReloadUntil(v) { state.gunFullReloadUntil = v }
-  get lastGunSlot() { return state.lastGunSlot }
-  set lastGunSlot(v) { state.lastGunSlot = v }
-  get pendingReloadAmount() { return state.pendingReloadAmount }
-  set pendingReloadAmount(v) { state.pendingReloadAmount = v }
-  readonly bullets: Bullet[] = []
-  private readonly bulletRng: () => number
-  private readonly bulletW: number
-  private readonly bulletH: number
-  private bulletOutline: number | null = null
+export function meleeDamage(def: ItemDef | null | undefined): number {
+  if (def?.combat == null) return 0
+  if (def.chopping != null) return AXE_MELEE_DAMAGE
+  if (def.mining != null) return PICK_MELEE_DAMAGE
+  return 0
+}
 
-  constructor(seed = 0, bulletW = 8, bulletH = 3) {
-    this.bulletRng = makeRng(seed)
-    this.bulletW = bulletW
-    this.bulletH = bulletH
-  }
+export const GRAVE_SPRITE = 'grave_cross'
+export const GRAVE_SCALE = 2
+const GRAVE_HEADER = 'Grave'
+const GRAVE_SPACING = 96
+const GRAVE_RING_STEPS = 8
 
-  setBulletOutline(color: number | null) {
-    this.bulletOutline = color
-  }
+function graveSpotFree(x: number, y: number): boolean {
+  return state.graves.every(t => (t.x - x) ** 2 + (t.y - y) ** 2 >= GRAVE_SPACING * GRAVE_SPACING)
+}
 
-  // Reset/refresh ammo when the selected gun slot changes. Returns the gun def
-  // for the selected slot, or null if the selected item isn't a gun.
-  private syncSlot() {
-    const sel = state.inventory[state.selectedInventorySlot]
-    const def = sel ? ITEMS[sel.type] : null
-    if (!def || def.gunSpread == null) return null
-    if (state.selectedInventorySlot !== this.lastGunSlot) {
-      this.lastFireAt = 0
-      this.gunFullReloadUntil = 0
-      this.gunAmmo = def.gunAmmo ?? 1
-      this.lastGunSlot = state.selectedInventorySlot
-    }
-    return def
-  }
-
-  // Reticle state for the cursor: which crosshair + how many rounds to show.
-  reticle(): { sprite: string; bullets?: string } | null {
-    const def = this.syncSlot()
-    if (!def) return null
-    const reloading = state.gameTime < this.gunFullReloadUntil
-      || state.gameTime - this.lastFireAt < (def.gunReloadMs ?? 0)
-    const sprite = reloading ? 'crosshair_empty' : 'crosshair'
-    if (def.gunAmmo != null) {
-      const shown = reloading && state.gameTime < this.gunFullReloadUntil ? 0 : this.gunAmmo
-      return { sprite, bullets: `bullets_${shown}` }
-    }
-    return { sprite }
-  }
-
-  // Attempt to fire toward (tx, ty) from (px, py). Handles cadence, ammo, and
-  // the auto-reload trigger on an emptied mag. Spawns the bullet sprite on the
-  // given scene. Returns true if a shot was fired.
-  fire(scene: Phaser.Scene, px: number, py: number, tx: number, ty: number): boolean {
-    const def = this.syncSlot()
-    if (!def || def.gunSpread == null) return false
-    if (state.gameTime < this.gunFullReloadUntil) return false
-    if (state.gameTime - this.lastFireAt < (def.gunReloadMs ?? 0)) return false
-    if (def.gunAmmo != null && this.gunAmmo <= 0) return false
-
-    this.lastFireAt = state.gameTime
-    const dx = tx - px
-    const dy = ty - py
-    let angle = Math.atan2(dy, dx)
-    if (def.gunSpread > 0) angle += (this.bulletRng() - 0.5) * def.gunSpread
-    const vx = Math.cos(angle) * BULLET_SPEED
-    const vy = Math.sin(angle) * BULLET_SPEED
-    const sprite = scene.add.sprite(px, py, 'bullet')
-      .setDepth(50000)
-      .setRotation(angle)
-      .setDisplaySize(this.bulletW, this.bulletH)
-    if (this.bulletOutline !== null) outlineIcon(sprite, this.bulletOutline)
-    this.bullets.push({ x: px, y: py, vx, vy, sprite, fromBandit: false })
-
-    if (def.gunAmmo != null) {
-      this.gunAmmo--
-      if (this.gunAmmo <= 0) {
-        this.gunFullReloadUntil = state.gameTime + (def.gunFullReloadMs ?? 0)
-        this.pendingReloadAmount = def.gunAmmo
-      }
-    }
-    return true
-  }
-
-  // Draw the next value from the seeded bullet-spread stream. Bandits share this
-  // stream so their shot perturbation stays deterministic with worldgen.
-  nextSpread(): number {
-    return this.bulletRng()
-  }
-
-  // Spawn a bullet from a non-player source (e.g. a bandit). The scene supplies
-  // origin, direction, and spread; the controller owns the lifecycle.
-  spawnHostile(scene: Phaser.Scene, px: number, py: number, angle: number) {
-    const vx = Math.cos(angle) * BULLET_SPEED
-    const vy = Math.sin(angle) * BULLET_SPEED
-    const sprite = scene.add.sprite(px, py, 'bullet')
-      .setDepth(50000)
-      .setRotation(angle)
-      .setDisplaySize(this.bulletW, this.bulletH)
-    if (this.bulletOutline !== null) outlineIcon(sprite, this.bulletOutline)
-    this.bullets.push({ x: px, y: py, vx, vy, sprite, fromBandit: true })
-  }
-
-  // Manual reload (R): top the clip from owned ammo over the gun's reload time.
-  tryStartReload(ammoItem = 'colt_ammo') {
-    if (this.gunFullReloadUntil !== 0) return
-    const sel = state.inventory[state.selectedInventorySlot]
-    const def = sel ? ITEMS[sel.type] : null
-    if (!def || def.gunSpread == null || def.gunAmmo == null) return
-    const missing = def.gunAmmo - this.gunAmmo
-    if (missing <= 0) return
-    const owned = state.countItem(ammoItem)
-    if (owned <= 0) return
-    this.pendingReloadAmount = Math.min(missing, owned)
-    this.gunFullReloadUntil = state.gameTime + (def.gunFullReloadMs ?? 0)
-  }
-
-  // Once the reload cooldown elapses, charge the rounds and refill the clip.
-  refillIfReloaded(registry: Phaser.Data.DataManager, ammoItem = 'colt_ammo') {
-    if (this.gunFullReloadUntil === 0) return
-    if (state.gameTime < this.gunFullReloadUntil) return
-    const sel = state.inventory[state.selectedInventorySlot]
-    const def = sel ? ITEMS[sel.type] : null
-    if (def && def.gunAmmo != null) {
-      this.gunAmmo = Math.min(def.gunAmmo, this.gunAmmo + this.pendingReloadAmount)
-      state.consumeItem(ammoItem, this.pendingReloadAmount)
-      registry.events.emit('inventory-changed')
-    }
-    this.gunFullReloadUntil = 0
-    this.pendingReloadAmount = 0
-  }
-
-  // Move every bullet, run the scene's hit check, and despawn on hit or once
-  // out of bounds. onHit returns true if the bullet should be consumed.
-  // Per-frame gun upkeep shared by every scene: finish any pending reload,
-  // honor the manual-reload key, and advance bullets. Keeps the reload/key
-  // wiring in one place instead of duplicated in each scene's update loop.
-  tick(
-    dt: number,
-    bounds: BulletBounds,
-    rKey: Phaser.Input.Keyboard.Key,
-    registry: Phaser.Data.DataManager,
-    onHit?: (b: Bullet) => boolean,
-    ammoItem = 'colt_ammo',
-  ) {
-    this.refillIfReloaded(registry, ammoItem)
-    if (Phaser.Input.Keyboard.JustDown(rKey)) this.tryStartReload(ammoItem)
-    this.update(dt, bounds, onHit)
-  }
-
-  update(dt: number, bounds: BulletBounds, onHit?: (b: Bullet) => boolean) {
-    if (this.bullets.length === 0) return
-    const sec = dt / 1000
-    for (let i = this.bullets.length - 1; i >= 0; i--) {
-      const b = this.bullets[i]
-      b.x += b.vx * sec
-      b.y += b.vy * sec
-      b.sprite.setPosition(b.x, b.y)
-      const hit = onHit ? onHit(b) : false
-      if (hit || b.x < bounds.left || b.x > bounds.right || b.y < bounds.top || b.y > bounds.bottom) {
-        b.sprite.destroy()
-        this.bullets.splice(i, 1)
-      }
+export function placeGrave(x: number, y: number, name: string): { x: number; y: number } {
+  let gx = Math.round(x)
+  let gy = Math.round(y)
+  for (let ring = 1; !graveSpotFree(gx, gy); ring++) {
+    for (let i = 0; i < GRAVE_RING_STEPS; i++) {
+      const a = (i / GRAVE_RING_STEPS) * Math.PI * 2
+      gx = Math.round(x + Math.cos(a) * ring * GRAVE_SPACING)
+      gy = Math.round(y + Math.sin(a) * ring * GRAVE_SPACING)
+      if (graveSpotFree(gx, gy)) break
     }
   }
+  state.graves.push({ x: gx, y: gy, header: GRAVE_HEADER, text: `Here lies ${name}\n${formatGameTime(state.gameTime)}`, sprite: GRAVE_SPRITE })
+  return { x: gx, y: gy }
+}
 
-  destroyAll() {
-    for (const b of this.bullets) b.sprite.destroy()
-    this.bullets.length = 0
+export const RETICLE_SCALE = 3
+
+export interface GunReticle {
+  sprite: string
+  scale: number
+  bullets?: string
+  spinSince?: number
+}
+function heldGun(p: PlayerState): { stack: ItemStack; def: ItemDef; spread: number; ammoItem: ItemType | undefined } | null {
+  const stack = p.inventory[p.selectedInventorySlot]
+  if (!stack) return null
+  const def = ITEMS[stack.type]
+  if (def.gunSpread == null) return null
+  if (p.selectedInventorySlot !== p.lastGunSlot) {
+    p.lastFireAt = 0
+    p.gunFullReloadUntil = 0
+    p.pendingReloadAmount = 0
+    p.lastGunSlot = p.selectedInventorySlot
   }
+  return { stack, def, spread: def.gunSpread, ammoItem: GUN_AMMO_ITEM[stack.type] }
+}
+
+function loadedRounds(stack: ItemStack, def: ItemDef): number {
+  return stack.loaded ?? def.gunAmmo ?? 0
+}
+
+export function gunReticle(p: PlayerState): GunReticle | null {
+  const g = heldGun(p)
+  if (!g) return null
+  if (state.gameTime < p.gunFullReloadUntil) {
+    const spinSince = p.gunFullReloadUntil - (g.def.gunFullReloadMs ?? 0)
+    return { sprite: HOURGLASS_SPRITE, scale: HOURGLASS_SCALE, bullets: 'bullets_0', spinSince }
+  }
+  const sprite = state.gameTime - p.lastFireAt < (g.def.gunReloadMs ?? 0) ? 'crosshair_empty' : 'crosshair'
+  if (g.def.gunAmmo == null) return { sprite, scale: RETICLE_SCALE }
+  return { sprite, scale: RETICLE_SCALE, bullets: `bullets_${loadedRounds(g.stack, g.def)}` }
+}
+
+export function fireGun(peerId: PeerId, p: PlayerState, tx: number, ty: number): boolean {
+  const g = heldGun(p)
+  if (!g) return false
+  const { stack, def, spread } = g
+  if (state.gameTime < p.gunFullReloadUntil) return false
+  if (state.gameTime - p.lastFireAt < (def.gunReloadMs ?? 0)) return false
+  if (def.gunAmmo != null && loadedRounds(stack, def) <= 0) return false
+
+  p.lastFireAt = state.gameTime
+  const space = p.interior?.key ?? null
+  const px = p.interior ? p.interior.x : p.playerX
+  const py = p.interior ? p.interior.y : p.playerY
+  let angle = Math.atan2(ty - py, tx - px)
+  if (spread > 0) angle += (worldRoll() - 0.5) * spread
+  spawnBullet(peerId, space, px, py, angle)
+  if (space === null) spookHonsesFromShot(state.honses, px, py, state.gameTime, worldRoll, mountedHonseIds())
+
+  if (def.gunAmmo != null) {
+    stack.loaded = loadedRounds(stack, def) - 1
+    if (stack.loaded <= 0) startReload(p)
+  }
+  return true
+}
+
+export function startReload(p: PlayerState): boolean {
+  if (p.gunFullReloadUntil !== 0) return false
+  const g = heldGun(p)
+  if (!g || g.def.gunAmmo == null || g.ammoItem == null) return false
+  const missing = g.def.gunAmmo - loadedRounds(g.stack, g.def)
+  if (missing <= 0) return false
+  const owned = p.countItem(g.ammoItem)
+  if (owned <= 0) return false
+  p.pendingReloadAmount = Math.min(missing, owned)
+  p.gunFullReloadUntil = state.gameTime + (g.def.gunFullReloadMs ?? 0)
+  return true
+}
+
+export function refillIfReloaded(p: PlayerState) {
+  if (p.gunFullReloadUntil === 0) return
+  if (state.gameTime < p.gunFullReloadUntil) return
+  const g = heldGun(p)
+  if (g && g.def.gunAmmo != null && g.ammoItem != null) {
+    const added = p.consumeItem(g.ammoItem, p.pendingReloadAmount)
+    g.stack.loaded = Math.min(g.def.gunAmmo, loadedRounds(g.stack, g.def) + added)
+  }
+  p.gunFullReloadUntil = 0
+  p.pendingReloadAmount = 0
+}
+
+function spawnBullet(owner: PeerId | null, space: string | null, x: number, y: number, angle: number) {
+  sharedState.bullets.push({
+    id: sharedState.allocateId(),
+    x,
+    y,
+    vx: Math.cos(angle) * BULLET_SPEED,
+    vy: Math.sin(angle) * BULLET_SPEED,
+    owner,
+    space,
+    travelled: 0,
+  })
+}
+
+export function fireHostile(space: string | null, x: number, y: number, dirX: number, dirY: number) {
+  spawnBullet(null, space, x, y, Math.atan2(dirY, dirX) + (worldRoll() - 0.5) * BANDIT_SPREAD)
+}
+
+export function bulletsIn(space: string | null): Bullet[] {
+  return sharedState.bullets.filter(b => b.space === space)
+}
+
+export function advanceBullets(space: string | null, dt: number) {
+  const sec = dt / 1000
+  for (const b of sharedState.bullets) {
+    if (b.space !== space) continue
+    b.x += b.vx * sec
+    b.y += b.vy * sec
+    b.travelled += BULLET_SPEED * sec
+  }
+}
+
+export function stepBullets(space: string | null, dt: number, onHit: (b: Bullet) => boolean) {
+  const sec = dt / 1000
+  const list = sharedState.bullets
+  for (let i = list.length - 1; i >= 0; i--) {
+    const b = list[i]
+    if (b.space !== space) continue
+    b.x += b.vx * sec
+    b.y += b.vy * sec
+    b.travelled += BULLET_SPEED * sec
+    if (onHit(b) || b.travelled > BULLET_RANGE) list.splice(i, 1)
+  }
+}
+
+export function playerHitBy(b: Bullet): PeerId | null {
+  const hitSq = BULLET_HIT_RADIUS * BULLET_HIT_RADIUS
+  for (const t of aiTargets(b.space ?? undefined)) {
+    const dx = b.x - t.x
+    const dy = b.y - t.y
+    if (dx * dx + dy * dy <= hitSq) return t.peerId
+  }
+  return null
+}
+
+export function createBulletSprite(scene: Phaser.Scene, b: Bullet, w: number, h: number, outline: number | null): Phaser.GameObjects.Sprite {
+  const sprite = scene.add.sprite(b.x, b.y, 'bullet')
+    .setDepth(BULLET_DEPTH)
+    .setRotation(Math.atan2(b.vy, b.vx))
+    .setDisplaySize(w, h)
+  if (outline !== null) outlineIcon(sprite, outline)
+  return sprite
 }

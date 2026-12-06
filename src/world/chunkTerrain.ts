@@ -121,14 +121,30 @@ export class ChunkTerrain {
   // the first frame its margin touches the camera, so it can never scroll into
   // view unbaked regardless of camera speed. Baking is cheap (flat 2D stamps
   // onto a RenderTexture), so there is no per-frame cap to defer it.
-  bakeVisible() {
+  isVisibleBaked(): boolean {
+    const { minCC, maxCC, minCR, maxCR } = this.visibleChunkRange()
+    for (let cr = minCR; cr <= maxCR; cr++) {
+      for (let cc = minCC; cc <= maxCC; cc++) {
+        const chunk = this.chunks.get(this.key(cc, cr))
+        if (!chunk || !chunk.rt || chunk.dirty) return false
+      }
+    }
+    return true
+  }
+
+  private visibleChunkRange() {
     const view = this.scene.cameras.main.worldView
     const m = CHUNK_BAKE_MARGIN
-    const minCC = this.chunkColAt(view.x - m)
-    const maxCC = this.chunkColAt(view.right + m)
-    const minCR = this.chunkRowAt(view.y - m)
-    const maxCR = this.chunkRowAt(view.bottom + m)
+    return {
+      minCC: this.chunkColAt(view.x - m),
+      maxCC: this.chunkColAt(view.right + m),
+      minCR: this.chunkRowAt(view.y - m),
+      maxCR: this.chunkRowAt(view.bottom + m),
+    }
+  }
 
+  bakeVisible() {
+    const { minCC, maxCC, minCR, maxCR } = this.visibleChunkRange()
     let baked = 0
     for (let cr = minCR; cr <= maxCR; cr++) {
       for (let cc = minCC; cc <= maxCC; cc++) {

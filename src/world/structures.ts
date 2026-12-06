@@ -53,7 +53,7 @@ export interface WorldStructure {
   interior?: WorldStructureType
   midCount?: number
   door?: { side: 'north' | 'south' | 'east' | 'west'; offset: number; questFlag?: string; exit?: { x: number; y: number } }
-  loot?: { x: number; y: number; type: string; count?: number }[]
+  banditFree?: boolean
 }
 
 // A town is a logical grouping of structures plus discovery state.

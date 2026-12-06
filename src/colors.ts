@@ -13,6 +13,9 @@ export const FONT = {
 export const COLORS = {
   // player
   playerShirt: 0xCC2222,    // matches RD in the player sprite; used for the hurt flash
+  peerShirt2: 0x2E6BE0,
+  peerShirt3: 0x3BC045,
+  peerShirt4: 0x9340CC,
   // world & background
   worldBg: 0xF5F0E1,        // cream
   worldBorder: 0xC8C0AA,    // warm grey
@@ -60,4 +63,14 @@ export const COLORS = {
   dirtDig: [0x5A3D1F, 0x7A5230, 0x3D2A14, 0x8B5A2B], // shovel-dug dirt debris
   honseFootprint: 0x6B5438, // faint tracks left by honses
   treeShadow: 0x000000,     // soft shadow cast under trees
+
+  pingGood: 0x5BC236,
+  pingOk: 0xE8C33A,
+  pingBad: 0xCC4444,
+  pingOff: 0x3A2E24,
+  playerListRow: 0x2B1E14,
+}
+
+export function hexColor(c: number): string {
+  return `#${c.toString(16).padStart(6, '0')}`
 }
