@@ -1,6 +1,9 @@
 import Phaser from 'phaser'
 import { state, Terrain, TERRAIN_TILE, WOOD_TILE } from '../game/state'
 import { makeRng } from './gen'
+import { createFacetBrushes, elevationEnabled, paintFacets, type FacetBrushes } from './elevation'
+import { devFlags } from '../game/devFlags'
+import { COLORS } from '../colors'
 
 const CHUNK_TILES = 18
 const CHUNK_PX = CHUNK_TILES * TERRAIN_TILE
@@ -65,7 +68,10 @@ const STAMP_SCALE = 2
 const TUFTS_PER_CHUNK = 40
 const TUFT_MIN_SPACING_SQ = 24 * 24
 
-interface Chunk { rt: Phaser.GameObjects.RenderTexture | null; dirty: boolean }
+interface Chunk {
+  rt: Phaser.GameObjects.RenderTexture | null
+  dirty: boolean
+}
 
 // Chunked terrain renderer. Bakes the terrain grid into per-chunk RenderTextures
 // near the camera and frees far ones, so VRAM and draw calls stay bounded as the
@@ -75,8 +81,12 @@ interface Chunk { rt: Phaser.GameObjects.RenderTexture | null; dirty: boolean }
 export class ChunkTerrain {
   private scene: Phaser.Scene
   private chunks: Map<string, Chunk> = new Map()
+  private facetBrushes: FacetBrushes
 
-  constructor(scene: Phaser.Scene) { this.scene = scene }
+  constructor(scene: Phaser.Scene) {
+    this.scene = scene
+    this.facetBrushes = createFacetBrushes(scene)
+  }
 
   private key(cc: number, cr: number): string { return `${cc},${cr}` }
 
@@ -109,6 +119,20 @@ export class ChunkTerrain {
     if (nearE && nearN) this.markChunkDirty(cc + 1, cr - 1)
     if (nearW && nearS) this.markChunkDirty(cc - 1, cr + 1)
     if (nearE && nearS) this.markChunkDirty(cc + 1, cr + 1)
+  }
+
+  private fillWorldGround(rt: Phaser.GameObjects.RenderTexture, ox: number, oy: number) {
+    const wb = state.worldBounds
+    const left = Math.max(ox, wb.minX)
+    const top = Math.max(oy, wb.minY)
+    const right = Math.min(ox + CHUNK_PX, wb.minX + wb.width)
+    const bottom = Math.min(oy + CHUNK_PX, wb.minY + wb.height)
+    if (right <= left || bottom <= top) return
+    rt.fill(COLORS.worldBg, 1, left - ox, top - oy, right - left, bottom - top)
+  }
+
+  markAllDirty() {
+    for (const chunk of this.chunks.values()) chunk.dirty = true
   }
 
   private markChunkDirty(cc: number, cr: number) {
@@ -213,6 +237,8 @@ export class ChunkTerrain {
     }
     const rt = chunk.rt
     const stamp = (key: string, lx: number, ly: number) => rt.stamp(key, undefined, lx, ly, { scale: STAMP_SCALE })
+    if (elevationEnabled()) this.fillWorldGround(rt, ox, oy)
+
 
     // Pass 1: base ground fill
     for (let ty = 0; ty < CHUNK_TILES; ty++) {
@@ -317,6 +343,8 @@ export class ChunkTerrain {
         stamp(wv === 3 ? 'item_sandstone' : wv === 2 ? 'item_flagstone' : 'item_plank', tx * WT + WT / 2, ty * WT + WT / 2)
       }
     }
+
+    if (elevationEnabled()) paintFacets(this.facetBrushes, rt, ox, oy, CHUNK_PX, CHUNK_PX, devFlags.elevationGrid)
 
     rt.render()
     chunk.dirty = false

@@ -8,17 +8,20 @@ import { Interior } from './scenes/Interior'
 import { DitherTransition, DITHER_CONFIG, DITHER_SCENE_KEY, type DitherConfig } from './scenes/DitherTransition'
 import { state } from './game/state'
 import { BASE_VIEW_W, BASE_VIEW_H } from './game/interiors'
-import { getLocalPlayer, addPeer, removePeer } from './game/playerState'
+import { getLocalPlayer, getPlayers, addPeer, removePeer } from './game/playerState'
 import { ITEMS, type ItemType } from './items/types'
 import { toggleMenu, playTestTransition } from './game/sceneFlow'
 import { currentRole } from './game/net/session'
 import { shutdownNetworking } from './game/net/play'
+
 import { captureBackdrop } from './game/backdropCapture'
 import { devFlags, isDevFlagName, setDevFlag } from './game/devFlags'
 import { COLORS, hexColor } from './colors'
 
 import { spawnTumbleweed } from './world/tumbleweed'
 import { nearestStandingRock } from './world/rocks'
+import { spawnBigTree } from './world/bigTree'
+import { submitIntent } from './game/intents'
 
 // Kick off the Polaris web font load up front so it's ready before any
 // dialogue text renders (avoids a fallback-font flash on first use).
@@ -87,11 +90,16 @@ declare global {
     health: (n: number) => string
     speed: (n: number) => string
     playerSpeed: (n?: number) => string
+    players: () => string
     getItem: (name: string, count?: number) => string
     spawnItem: (name: string, x?: number, y?: number) => string
     growWorld: (direction: string, amount: number) => string
     fps: () => string
     devFlag: (name: string, value: boolean) => string
+    grid: (on?: boolean) => string
+    god: (on?: boolean) => string
+    bigTree: (x?: number, y?: number, seed?: number) => string
+
     dither: (key?: string, value?: number) => string
     ditherTest: (peak?: number) => string
     captureBackdrop: () => string
@@ -137,17 +145,33 @@ window.ditherTest = (peak = 1) => {
 window.devFlag = (name: string, value: boolean) => {
   if (!isDevFlagName(name)) return `unknown dev flag "${name}". flags: ${Object.keys(devFlags).join(', ')}`
   if (!setDevFlag(name, value)) return 'dev flags only apply in dev builds'
+  if (game.scene.isActive('Overworld')) (game.scene.getScene('Overworld') as Overworld).rebakeTerrain()
   return `${name}: ${value}`
 }
 
+window.grid = (on = !devFlags.elevationGrid) => window.devFlag('elevationGrid', on)
+
+window.god = (on = !devFlags.godMode) => window.devFlag('godMode', on)
+
+window.bigTree = (x?: number, y?: number, seed?: number) => {
+  const overworld = game.scene.getScene('Overworld') as Overworld | undefined
+  if (!overworld) return 'Overworld scene not active'
+  const pos = x !== undefined && y !== undefined ? { x, y } : overworld.getPlayerPos()
+  const s = seed !== undefined ? (seed >>> 0) : (((pos.x & 0xffff) << 16) ^ (pos.y & 0xffff) ^ state.worldSeed) >>> 0
+  const tree = spawnBigTree(Math.round(pos.x), Math.round(pos.y), s)
+  return `bigTree id ${tree.id} at ${tree.x}, ${tree.y} seed ${s}`
+}
+
+
+
 // Add n gold to the player's wallet (n can be negative to remove).
 window.gold = (n: number) => {
-  getLocalPlayer().addGold(n)
+  submitIntent({ kind: 'dev-cheat', cheat: { kind: 'gold', amount: n } })
   return `gold: ${getLocalPlayer().gold}`
 }
 
 window.health = (n: number) => {
-  getLocalPlayer().changeHealth(n)
+  submitIntent({ kind: 'dev-cheat', cheat: { kind: 'health', amount: n } })
   return `health: ${getLocalPlayer().health}`
 }
 
@@ -158,8 +182,6 @@ window.speed = (n: number) => {
   return `timeMultiplier: ${state.timeMultiplier}`
 }
 
-// Override player movement speed in pixels/second. Call with no args (or null)
-// to clear the override and return to the default.
 window.spawnPeer = (id: string, x: number, y: number) => {
   const p = addPeer(id)
   p.playerX = x
@@ -200,26 +222,33 @@ window.sendBotToMine = (id: string) => {
 }
 
 window.playerSpeed = (n?: number) => {
-  const self = getLocalPlayer()
-  self.playerSpeedOverride = (n === undefined || n === null) ? null : n
-  return `playerSpeedOverride: ${self.playerSpeedOverride}`
+  const value = (n === undefined || n === null) ? null : n
+  submitIntent({ kind: 'dev-cheat', cheat: { kind: 'speed', value } })
+  return `playerSpeedOverride: ${value}`
 }
 
-// Dev: arrow up/down bump player speed by 200. Not shipped.
+window.players = () => JSON.stringify([...getPlayers()].map(([id, p]) => ({
+  id,
+  name: p.name,
+  x: Math.round(p.playerX),
+  y: Math.round(p.playerY),
+  interior: p.interior,
+  playerInWorld: p.playerInWorld,
+  mounted: p.mounted,
+  selectedInventorySlot: p.selectedInventorySlot,
+  playerSpeedOverride: p.playerSpeedOverride,
+})), null, 2)
+
 window.addEventListener('keydown', (e) => {
   if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
   const self = getLocalPlayer()
   const cur = self.playerSpeedOverride ?? 135
   const next = e.key === 'ArrowUp' ? cur + 200 : Math.max(100, cur - 200)
-  self.playerSpeedOverride = next
+  submitIntent({ kind: 'dev-cheat', cheat: { kind: 'speed', value: next } })
   console.log(`playerSpeed: ${next}`)
 })
 
-// Give the player items. getItem("rope") gives 1; getItem("post", 12) gives 12.
-// Valid names are the keys of ITEMS — if the name is unknown, the valid names
-// are printed. Respects maxStack and inventory space (returns how many fit).
 window.getItem = (name: string, count = 1) => {
-  // Console shortcuts for long item ids. Typed name → real ItemType key.
   const ALIASES: Record<string, string> = {
     sapling: 'cottonwood_sapling',
   }
@@ -227,9 +256,8 @@ window.getItem = (name: string, count = 1) => {
   if (!(name in ITEMS)) {
     return `unknown item "${name}". valid: ${Object.keys(ITEMS).join(', ')}`
   }
-  const added = getLocalPlayer().inventoryAddAnywhere({ type: name as ItemType, count })
-  if (added < count) return `gave ${added} ${name} (inventory full — ${count - added} didn't fit)`
-  return `gave ${added} ${name}`
+  if (!submitIntent({ kind: 'dev-cheat', cheat: { kind: 'item', type: name as ItemType, count } })) return `no room for ${name}`
+  return `sent ${count} ${name}`
 }
 
 const TUMBLEWEED_PLAYER_OFFSET_X = 200

@@ -16,6 +16,7 @@ import {
   deltaIsEmpty,
   emptyBaseline,
   interpolateEntities,
+  interpolateRemoteMounts,
   localPresence,
   takePeerEvents,
   type Baseline,
@@ -176,7 +177,8 @@ function hostAccept(host: HostSession, from: PeerId, hello: Extract<ClientMessag
   }
   p.playerInWorld = true
   p.interior = null
-  p.mounted = null
+  const mount = p.mounted
+  if (mount !== null && (!sharedState.honses.has(mount) || [...getPlayers()].some(([id, other]) => id !== from && other.mounted === mount))) p.mounted = null
   hostSync(host, true)
   send(host.transport, from, 'reliable', { t: 'welcome', snapshot: computeDelta(emptyBaseline(), false) })
   host.ready.add(from)
@@ -245,6 +247,7 @@ function hostSync(host: HostSession, force: boolean) {
 
 function hostTick(host: HostSession, dt: number) {
   host.tick++
+  interpolateRemoteMounts()
   host.pendingPayouts.push(...sharedState.depotPayouts)
   host.syncElapsed += dt
   if (host.syncElapsed >= SYNC_INTERVAL_MS) {

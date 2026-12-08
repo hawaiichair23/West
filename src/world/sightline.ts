@@ -1,18 +1,24 @@
+import { sharedState } from '../game/sharedState'
+import { slopeStep, type Lifted } from './elevation'
+
+
 const LINE_SAMPLES = 14
+const STEER_COMMIT_MS = 600
 const STEER_FAN_STEP = Math.PI / 8
 const STEER_FAN_STEPS = 8
 
 export type SteerSide = 1 | -1
 
-export interface Steerer {
-  x: number
-  y: number
+export interface Steerer extends Lifted {
   steerSide: SteerSide
 }
 
 export interface Mover extends Steerer {
   vx: number
   vy: number
+  slideDirX: number
+  slideDirY: number
+  slideUntil: number
 }
 
 export function steerStep(
@@ -21,19 +27,41 @@ export function steerStep(
   maxStep: number,
   probe: number,
   collidesAt: (px: number, py: number) => boolean,
+  onSlopes: boolean,
+  avoidAt?: (px: number, py: number) => boolean,
 ): { dirX: number; dirY: number; moved: boolean; turned: boolean } | null {
   const dist = Math.sqrt((tx - steerer.x) * (tx - steerer.x) + (ty - steerer.y) * (ty - steerer.y))
   if (dist === 0) return null
-  const steer = steerAround(steerer.x, steerer.y, tx, ty, probe, steerer.steerSide, collidesAt)
+  const steerAvoiding = avoidAt
+    ? steerAround(steerer.x, steerer.y, tx, ty, probe, steerer.steerSide, (px, py) => collidesAt(px, py) || avoidAt(px, py))
+    : null
+  const steer = steerAvoiding ?? steerAround(steerer.x, steerer.y, tx, ty, probe, steerer.steerSide, collidesAt)
   if (!steer) return null
   steerer.steerSide = steer.side
   const reach = Math.min(maxStep, dist)
-  let moved = false
-  const nx = steerer.x + steer.dirX * reach
-  if (!collidesAt(nx, steerer.y)) { steerer.x = nx; moved = true }
-  const ny = steerer.y + steer.dirY * reach
-  if (!collidesAt(steerer.x, ny)) { steerer.y = ny; moved = true }
+  const moved = !slideMove(steerer, steer.dirX * reach, steer.dirY * reach, collidesAt, onSlopes, true)
   return { dirX: steer.dirX, dirY: steer.dirY, moved, turned: steer.turned }
+}
+
+export function slideMove(
+  m: Lifted,
+  dx: number, dy: number,
+  collidesAt: (px: number, py: number) => boolean,
+  onSlopes: boolean,
+  blockedOnlyIfStuck = false,
+): boolean {
+  let blockedCount = 0
+  let tried = 0
+  for (const [sx, sy] of [[dx, 0], [0, dy]]) {
+    if (sx === 0 && sy === 0) continue
+    tried++
+    const p = onSlopes ? slopeStep(m, sx, sy) : { x: m.x + sx, y: m.y + sy, lift: m.lift }
+    if (collidesAt(p.x, p.y)) { blockedCount++; continue }
+    m.x = p.x
+    m.y = p.y
+    m.lift = p.lift
+  }
+  return blockedOnlyIfStuck ? blockedCount === tried : blockedCount > 0
 }
 
 export function steerToward(
@@ -43,12 +71,25 @@ export function steerToward(
   step: number,
   probe: number,
   collidesAt: (px: number, py: number) => boolean,
+  onSlopes: boolean,
 ): boolean {
-  const result = steerStep(mover, tx, ty, speed * step, probe, collidesAt)
+  const maxStep = speed * step
+  const now = sharedState.gameTime
+  if (now < mover.slideUntil) {
+    const lookahead = Math.max(probe, maxStep)
+    tx = mover.x + mover.slideDirX * lookahead
+    ty = mover.y + mover.slideDirY * lookahead
+  }
+  const result = steerStep(mover, tx, ty, maxStep, probe, collidesAt, onSlopes)
   if (!result) {
     mover.vx = 0
     mover.vy = 0
     return false
+  }
+  if (result.turned) {
+    mover.slideDirX = result.dirX
+    mover.slideDirY = result.dirY
+    mover.slideUntil = now + STEER_COMMIT_MS
   }
   mover.vx = result.dirX * speed
   mover.vy = result.dirY * speed

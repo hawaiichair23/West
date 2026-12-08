@@ -17,7 +17,7 @@ export const COLORS = {
   peerShirt3: 0x3BC045,
   peerShirt4: 0x9340CC,
   // world & background
-  worldBg: 0xF5F0E1,        // cream
+  worldBg: 0xF0EBDC,
   worldBorder: 0xC8C0AA,    // warm grey
 
   // plots
@@ -64,13 +64,28 @@ export const COLORS = {
   honseFootprint: 0x6B5438, // faint tracks left by honses
   treeShadow: 0x000000,     // soft shadow cast under trees
 
+  elevationShadeSalt: 0x8B6A45,
+  elevationShadeGrass: 0x3F6A4E,
+  elevationLightGrass: 0xD8E86A,
+
   pingGood: 0x5BC236,
   pingOk: 0xE8C33A,
   pingBad: 0xCC4444,
   pingOff: 0x3A2E24,
   playerListRow: 0x2B1E14,
+
+  elevationGrid: 0x000000,
+}
+
+
+
+export function mixColor(a: number, b: number, t: number): number {
+  const ch = (shift: number) => Math.round(((a >> shift) & 0xFF) + ((((b >> shift) & 0xFF) - ((a >> shift) & 0xFF)) * t))
+  return (ch(16) << 16) | (ch(8) << 8) | ch(0)
 }
 
 export function hexColor(c: number): string {
   return `#${c.toString(16).padStart(6, '0')}`
 }
+
+export const PLAYER_SHIRT_COLORS = [COLORS.playerShirt, COLORS.peerShirt2, COLORS.peerShirt3, COLORS.peerShirt4] as const

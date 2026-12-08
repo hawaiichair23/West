@@ -558,7 +558,9 @@ export class MenuScene extends Phaser.Scene {
       const setting = settings[i]
       const rowH = this.settingRowHeight(setting)
       if (rowY + rowH - y > maxH) break
-      const editable = this.selectedWorldId === null || setting.editableAfterCreate === true
+      const gate = setting.enabledWhen
+      const gated = gate !== undefined && String(this.draftSettings[gate.setting]) === gate.not
+      const editable = !gated && (this.selectedWorldId === null || setting.editableAfterCreate === true)
       this.layer.add(this.makeSettingRow(x, rowY, w, setting, editable))
       rowY += rowH
       shown++
@@ -614,7 +616,7 @@ export class MenuScene extends Phaser.Scene {
           this.draftSettings[setting.id] = next
           if (this.selectedWorldId) setWorldSetting(this.selectedWorldId, setting.id, next)
           this.renderCurrent()
-        }))
+        }, editable))
         break
       }
       case 'choice': {
@@ -624,7 +626,7 @@ export class MenuScene extends Phaser.Scene {
           this.draftSettings[setting.id] = next
           if (this.selectedWorldId) setWorldSetting(this.selectedWorldId, setting.id, next)
           this.renderCurrent()
-        }))
+        }, editable))
         break
       }
       case 'text': {
@@ -936,40 +938,43 @@ export class MenuScene extends Phaser.Scene {
     return c
   }
 
-  private makeToggle(x: number, y: number, value: boolean, onChange: (v: boolean) => void): Phaser.GameObjects.Container {
+  private makeToggle(x: number, y: number, value: boolean, onChange: (v: boolean) => void, editable = true): Phaser.GameObjects.Container {
     const c = this.add.container(x, y)
     const w = 64, h = 28
     const g = this.add.graphics()
-    const fill = value ? MENU.accent : MENU.panelLine
+    const fill = !editable ? MENU.panel : value ? MENU.accent : MENU.panelLine
     g.fillStyle(fill, 1).fillRect(0, 0, w, h)
     g.lineStyle(2, MENU.panelLine, 1).strokeRect(0, 0, w, h)
     const knobX = value ? w - 22 : 4
-    g.fillStyle(MENU.text, 1).fillRect(knobX, 4, 18, h - 8)
+    g.fillStyle(editable ? MENU.text : MENU.textMuted, 1).fillRect(knobX, 4, 18, h - 8)
     c.add(g)
+    if (!editable) return c
     g.setInteractive(new Phaser.Geom.Rectangle(0, 0, w, h), Phaser.Geom.Rectangle.Contains)
     g.on('pointerup', () => onChange(!value))
     return c
   }
 
-  private makeChoice(x: number, y: number, options: readonly string[], value: string, onChange: (v: string) => void): Phaser.GameObjects.Container {
+  private makeChoice(x: number, y: number, options: readonly string[], value: string, onChange: (v: string) => void, editable = true): Phaser.GameObjects.Container {
     const c = this.add.container(x, y)
     const w = 220, h = 32
+    const textColor = editable ? MENU.text : MENU.textMuted
     const g = this.add.graphics()
-    g.fillStyle(MENU.panelLine, 1).fillRect(0, 0, w, h)
-    g.lineStyle(2, MENU.panel, 1).strokeRect(0, 0, w, h)
+    g.fillStyle(editable ? MENU.panelLine : MENU.panel, 1).fillRect(0, 0, w, h)
+    g.lineStyle(2, editable ? MENU.panel : MENU.panelLine, 1).strokeRect(0, 0, w, h)
     c.add(g)
 
     const idx = Math.max(0, options.indexOf(value))
-    const label = this.makeText(w / 2, h / 2, options[idx], 16, MENU.text).setOrigin(0.5)
+    const label = this.makeText(w / 2, h / 2, options[idx], 16, textColor).setOrigin(0.5)
     c.add(label)
 
-    const prev = this.makeText(8, h / 2 - 10, '<', 18, MENU.text)
-    const next = this.makeText(w - 20, h / 2 - 10, '>', 18, MENU.text)
+    const prev = this.makeText(8, h / 2 - 10, '<', 18, textColor)
+    const next = this.makeText(w - 20, h / 2 - 10, '>', 18, textColor)
+    c.add(prev); c.add(next)
+    if (!editable) return c
     prev.setInteractive({ useHandCursor: true })
     next.setInteractive({ useHandCursor: true })
     prev.on('pointerup', () => onChange(options[(idx - 1 + options.length) % options.length]))
     next.on('pointerup', () => onChange(options[(idx + 1) % options.length]))
-    c.add(prev); c.add(next)
     return c
   }
 
@@ -1034,7 +1039,12 @@ export class MenuScene extends Phaser.Scene {
   }
 
   private defaultWorldName(): string {
-    return `${getPlayerName() || DEFAULT_PLAYER_NAME}'s World`
+    const base = `${getPlayerName() || DEFAULT_PLAYER_NAME}'s World`
+    const existing = new Set(listWorlds().map(w => w.name))
+    if (!existing.has(base)) return base
+    let n = 2
+    while (existing.has(`${base} ${n}`)) n++
+    return `${base} ${n}`
   }
 
   private selectWorld(world: WorldSlot) {

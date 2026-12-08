@@ -35,6 +35,9 @@ export const SEED_SALT = {
   regionDecor: 1213,
   regionBuried: 1237,
   buriedLockbox: 1259,
+  elevation: 1301,
+  longhornSpawn: 1327,
+  bigTree: 1361,
 } as const
 
 export function seedFor(salt: number): number {

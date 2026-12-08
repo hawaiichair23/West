@@ -11,6 +11,7 @@ export interface DecorItem {
   y: number
   type: DecorType
   scale: number
+  path?: boolean
 }
 
 export interface BuriedItem {
@@ -89,13 +90,17 @@ export function cellUnit(seed: number, cx: number, cy: number): number {
   return cellHash(seed, cx, cy) / UINT32_RANGE
 }
 
-export function valueNoise(seed: number, x: number, y: number, cell: number): number {
+export type NoiseCurve = (t: number) => number
+const LINEAR_CURVE: NoiseCurve = t => t
+export const SMOOTH_CURVE: NoiseCurve = t => t * t * (3 - 2 * t)
+
+export function valueNoise(seed: number, x: number, y: number, cell: number, curve: NoiseCurve = LINEAR_CURVE): number {
   const fx = x / cell
   const fy = y / cell
   const x0 = Math.floor(fx)
   const y0 = Math.floor(fy)
-  const sx = fx - x0
-  const sy = fy - y0
+  const sx = curve(fx - x0)
+  const sy = curve(fy - y0)
   const n00 = cellUnit(seed, x0, y0)
   const n10 = cellUnit(seed, x0 + 1, y0)
   const n01 = cellUnit(seed, x0, y0 + 1)
@@ -115,9 +120,9 @@ export function pickWeighted<T extends { weight: number }>(table: readonly T[], 
   return table[table.length - 1]
 }
 
-export function layeredNoise(seed: number, x: number, y: number, cell: number): number {
+export function layeredNoise(seed: number, x: number, y: number, cell: number, curve: NoiseCurve = LINEAR_CURVE): number {
   let n = 0
-  for (const l of NOISE_LAYERS) n += valueNoise(seed, x + l.offsetX, y + l.offsetY, cell * l.scale) * l.weight
+  for (const l of NOISE_LAYERS) n += valueNoise(seed, x + l.offsetX, y + l.offsetY, cell * l.scale, curve) * l.weight
   return n
 }
 
@@ -677,7 +682,7 @@ function buildPath(
     const spread = (rng() - 0.5) * PATH_WIDTH
     const px = cx + nx * (snake + drift + spread)
     const py = cy + ny * (snake + drift + spread)
-    decor.push({ x: Math.floor(px), y: Math.floor(py), type: 'pebbles', scale: DECOR_SCALE })
+    decor.push({ x: Math.floor(px), y: Math.floor(py), type: 'pebbles', scale: DECOR_SCALE, path: true })
     if (centerline && i % PATH_CENTERLINE_SAMPLE === 0) {
       centerline.push({ x: cx + nx * (snake + drift), y: cy + ny * (snake + drift) - PATH_VISUAL_OFFSET })
     }

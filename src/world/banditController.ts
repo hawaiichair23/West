@@ -55,6 +55,13 @@ export interface BanditControllerDeps {
   ignoreRange?: boolean
 }
 
+export function banditHitIn(interiorKey: string | undefined, clickX: number, clickY: number): boolean {
+  for (const ba of state.bandits.values()) {
+    if (ba.interiorKey === interiorKey && !ba.dying && banditHitAt(ba, clickX, clickY)) return true
+  }
+  return false
+}
+
 export function meleeBanditAt(interiorKey: string | undefined, clickX: number, clickY: number, damage: number, fromX: number, fromY: number): boolean {
   for (const ba of state.bandits.values()) {
     if (ba.interiorKey !== interiorKey) continue

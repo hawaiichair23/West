@@ -239,6 +239,10 @@ class GameState {
   set droppedItems(v) { sharedState.droppedItems = v }
   get plantedTrees() { return sharedState.plantedTrees }
   set plantedTrees(v) { sharedState.plantedTrees = v }
+  get ropes() { return sharedState.ropes }
+  set ropes(v) { sharedState.ropes = v }
+  get bigTrees() { return sharedState.bigTrees }
+  set bigTrees(v) { sharedState.bigTrees = v }
   get felledWorldTrees() { return sharedState.felledWorldTrees }
   set felledWorldTrees(v) { sharedState.felledWorldTrees = v }
   get unearthed() { return sharedState.unearthed }
@@ -363,6 +367,7 @@ class GameState {
     sharedState.pendingDigs = []
     sharedState.bullets = []
     sharedState.ropes = new Map()
+    sharedState.bigTrees = new Map()
     sharedState.tileChanges = []
     sharedState.terrainDirty.clear()
     sharedState.woodDirty.clear()

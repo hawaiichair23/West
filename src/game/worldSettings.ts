@@ -20,6 +20,7 @@ interface BaseSettingDef {
   help?: string
   editableAfterCreate?: boolean
   hiddenInForm?: boolean
+  enabledWhen?: { setting: string; not: string }
 }
 
 export interface ChoiceSettingDef extends BaseSettingDef {
@@ -71,6 +72,14 @@ export const FREQUENCY_MULT: Record<string, number> = {
 export const SIZE_MULT: Record<string, number> = {
   small: 0.6, medium: 1, large: 1.6,
 }
+export const HILL_HEIGHT = ['none', 'low', 'default', 'high'] as const
+export const HILL_SIZE = ['small', 'default', 'large'] as const
+export const HILL_HEIGHT_LEVELS: Record<string, number> = {
+  none: 0, low: 1, default: 2, high: 5,
+}
+export const HILL_SIZE_TILES: Record<string, number> = {
+  small: 15, default: 20, large: 25,
+}
 
 // The schema. Extend here, UI/save/network pick it up automatically.
 export const WORLD_SETTINGS: SettingCategory[] = [
@@ -96,6 +105,8 @@ export const WORLD_SETTINGS: SettingCategory[] = [
       { id: 'rocks', label: 'Rocks',      type: 'choice', default: 'default', options: DENSITY },
       { id: 'trees', label: 'Tree Cover', type: 'choice', default: 'default', options: DENSITY },
       { id: 'grass', label: 'Grass',      type: 'choice', default: 'default', options: DENSITY },
+      { id: 'hillHeight', label: 'Hill Height', type: 'choice', default: 'default', options: HILL_HEIGHT },
+      { id: 'hillSize',   label: 'Hill Size',   type: 'choice', default: 'default', options: HILL_SIZE, enabledWhen: { setting: 'hillHeight', not: 'none' } },
     ],
   },
   {

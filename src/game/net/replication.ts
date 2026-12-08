@@ -12,7 +12,7 @@ type Obj = Record<string, unknown>
 
 const HOST_ONLY_FIELDS = new Set(['tileChanges', 'terrainDirty', 'woodDirty', 'depotPayouts', 'honseHits', 'npcCommands', 'lastPipeTickAt'])
 const KEYED_ARRAY_FIELDS = new Set(['bullets', 'droppedItems'])
-const MOVER_FIELDS = ['x', 'y', 'vx', 'vy', 'steerSide']
+const MOVER_FIELDS = ['x', 'y', 'vx', 'vy', 'steerSide', 'lift']
 const UNCOMPARED_FIELDS: Record<string, readonly string[]> = {
   honses: MOVER_FIELDS,
   coyotes: [...MOVER_FIELDS, 'stuckFrames', 'slowFrames'],
@@ -22,11 +22,12 @@ const UNCOMPARED_FIELDS: Record<string, readonly string[]> = {
   bullets: ['x', 'y', 'travelled'],
 }
 const TRANSFORM_COLLECTIONS = ['honses', 'coyotes', 'bandits', 'npcs', 'placedCrates']
+const TRANSFORM_KEPT_FIELDS = new Map(TRANSFORM_COLLECTIONS.map(c => [c, new Set(UNCOMPARED_FIELDS[c] ?? [])]))
 const PLAYERS_COLLECTION = 'players'
 const EVENT_QUEUE_FIELDS = ['itemPickups', 'coinPickups', 'dialogueStarts']
-const PLAYER_UNCOMPARED_FIELDS = new Set(['playerX', 'playerY', 'vx', 'vy', 'botSteerSide', ...EVENT_QUEUE_FIELDS])
+const PLAYER_UNCOMPARED_FIELDS = new Set(['playerX', 'playerY', 'vx', 'vy', 'botSteerSide', 'botSlideDirX', 'botSlideDirY', 'botSlideUntil', 'lift', ...EVENT_QUEUE_FIELDS])
 const PLAYER_SENT_SKIP = new Set(EVENT_QUEUE_FIELDS)
-const PRESENCE_OWNED_FIELDS = new Set(['playerX', 'playerY', 'vx', 'vy', 'moveDirX', 'moveDirY', 'playerInWorld', 'interior', ...EVENT_QUEUE_FIELDS])
+const PRESENCE_OWNED_FIELDS = new Set(['playerX', 'playerY', 'vx', 'vy', 'moveDirX', 'moveDirY', 'playerInWorld', 'interior', 'selectedInventorySlot', 'lift', ...EVENT_QUEUE_FIELDS])
 
 export interface Baseline {
   values: Map<string, string>
@@ -167,7 +168,12 @@ function assignFields(target: Obj, source: Obj, skip: ReadonlySet<string> | null
 function applyEntries(field: string, changes: EntryChanges) {
   const container = shared[field]
   if (container instanceof Map) {
-    for (const [key, value] of changes.set) container.set(key, mergeValue(container.get(key), value))
+    const kept = TRANSFORM_KEPT_FIELDS.get(field)
+    for (const [key, value] of changes.set) {
+      const existing = container.get(key)
+      if (kept && isPlainObject(existing) && isPlainObject(value)) assignFields(existing, value, kept)
+      else container.set(key, mergeValue(existing, value))
+    }
     for (const key of changes.removed) container.delete(key)
     return
   }
@@ -214,6 +220,8 @@ export function applyDelta(delta: StateDelta) {
 export function applyWelcome(snapshot: StateDelta) {
   state.resetAll()
   applyDelta(snapshot)
+  const own = snapshot.players.find(([id]) => id === LOCAL_PEER_ID)
+  if (own) assignFields(getLocalPlayer() as unknown as Obj, own[1], PLAYER_SENT_SKIP)
   sharedState.takeTileChanges()
 }
 
@@ -328,6 +336,8 @@ export function localPresence(): PresenceState {
     playerInWorld: p.playerInWorld,
     interior: p.interior ? { ...p.interior } : null,
     mount: mounted ? [mounted.id, mounted.x, mounted.y, mounted.vx, mounted.vy] : null,
+    mountFacingRight: mounted ? mounted.facingRight : null,
+    selectedInventorySlot: p.selectedInventorySlot,
   }
 }
 
@@ -340,6 +350,7 @@ export function applyPresence(peerId: PeerId, p: PlayerState, presence: Presence
   p.moveDirY = presence.moveDirY
   p.playerInWorld = presence.playerInWorld
   p.interior = presence.interior
+  p.selectedInventorySlot = presence.selectedInventorySlot
   const room = presence.interior
   playerMotion.record(peerId, room?.key ?? null, room ? room.x : presence.playerX, room ? room.y : presence.playerY)
   if (!presence.mount) return
@@ -347,10 +358,25 @@ export function applyPresence(peerId: PeerId, p: PlayerState, presence: Presence
   if (p.mounted !== id) return
   const h = state.honses.get(id as number)
   if (!h) return
-  h.x = x
-  h.y = y
+  entityMotion.record(entityKey('honses', id), null, x, y)
   h.vx = vx
   h.vy = vy
+  if (presence.mountFacingRight !== null) h.facingRight = presence.mountFacingRight
+}
+
+export function interpolateRemoteMounts() {
+  const alive = new Set<string>()
+  for (const [peerId, p] of getPlayers()) {
+    if (peerId === LOCAL_PEER_ID || p.mounted === null) continue
+    const h = state.honses.get(p.mounted)
+    if (!h) continue
+    const key = entityKey('honses', p.mounted)
+    alive.add(key)
+    const pos = entityMotion.sample(key, null, h.x, h.y)
+    h.x = pos.x
+    h.y = pos.y
+  }
+  entityMotion.prune(alive)
 }
 
 export function takePeerEvents(p: PlayerState): PeerEvents | null {

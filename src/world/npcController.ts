@@ -163,6 +163,10 @@ export class NpcController {
       walk: null,
       patrolIndex: 0,
       steerSide: 1,
+      slideDirX: 0,
+      slideDirY: 0,
+      slideUntil: 0,
+      lift: 0,
     }
   }
 
@@ -311,7 +315,7 @@ export class NpcController {
       st.vy = 0
       return 0
     }
-    steerToward(st, tx, ty, speed, step, STEER_PROBE, blocked)
+    steerToward(st, tx, ty, speed, step, STEER_PROBE, blocked, true)
     if (st.vx !== 0) st.facingLeft = st.vx < 0
     return Math.sqrt((tx - st.x) * (tx - st.x) + (ty - st.y) * (ty - st.y))
   }

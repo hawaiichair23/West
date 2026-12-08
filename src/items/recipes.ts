@@ -32,7 +32,7 @@ export const RECIPES: Recipe[] = [
   { inputs: [{ type: 'steel', count: 1 }, { type: 'pickaxe', count: 1 }], output: 'tempered_pick' },
   { inputs: [{ type: 'steel', count: 1 }, { type: 'axe', count: 1 }], output: 'tempered_axe' },
   { inputs: [{ type: 'steel', count: 1 }, { type: 'shovel', count: 1 }], output: 'tempered_shovel' },
-  { inputs: [{ type: 'wood', count: 1 }, { type: 'wood', count: 1 }], output: 'post' },
+  { inputs: [{ type: 'wood', count: 1 }, { type: 'wood', count: 1 }], output: 'post', outputCount: 2 },
   {
     inputs: [{ type: 'wood', count: 4 }],
     pattern: ['wood', 'wood', 'wood', 'wood'],

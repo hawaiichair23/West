@@ -9,7 +9,7 @@ import { TOOL_RANGE } from './ItemActionController'
 import { HONSE_TRAITS } from '../world/honse'
 import { state, BUILDINGS, buildOnPlot, getUpgradeCost, TIER_TWO_LEVEL, WORKSHOP_TIER_TWO_SLOTS, SMELTER_TIER_TWO_OUTPUTS, type BuiltType } from './state'
 import { ensureSmelt } from './smelting'
-import { ITEMS } from '../items/types'
+import { ITEMS, type ItemType } from '../items/types'
 import { chopTree, plantSaplingFromHand } from '../world/trees'
 import { mineRock } from '../world/rocks'
 import { startDig } from '../world/digging'
@@ -25,12 +25,18 @@ import { manacleBandit, pickUpBandit, putDownBandit, unmanacleBandit } from '../
 import { clickSlotRef, cursorToWorld, shiftSlot, unlockLockbox, type ShiftTarget, type SlotRef } from './slots'
 import { acceptDeputy, craftAll, enterBuilding, leaveBuilding, sellAll, toggleAutoCraft, workFieldCell } from './buildingRules'
 import { CHOP_COOLDOWN_MS, PLAYER_IFRAME_MS, fireGun, meleeDamage, startReload } from './combat'
-import { meleeCoyoteAt } from '../world/coyoteController'
-import { meleeBanditAt } from '../world/banditController'
-import { findHonseAt, MOUNT_RANGE } from '../world/honse'
+import { coyoteHitAt, meleeCoyoteAt } from '../world/coyoteController'
+import { banditHitIn, meleeBanditAt } from '../world/banditController'
+import { CALL_FOLLOW_MS, CALL_RADIUS, cattleNear, findHonseAt, MOUNT_RANGE } from '../world/honse'
 import { playerPos } from '../world/ropes'
 import { throwRope, untieRope } from '../world/ropes'
 import { DEFAULT_BULK_QTY, findShopRow, shopOnceFlag, shopRowOwned, shopRowVisible, type ShopId } from '../items/shops'
+
+export type DevCheat =
+  | { kind: 'item'; type: ItemType; count: number }
+  | { kind: 'gold'; amount: number }
+  | { kind: 'health'; amount: number }
+  | { kind: 'speed'; value: number | null }
 
 export type Intent =
   | { kind: 'bell-animal'; honseId: EntityId; slot: number }
@@ -83,6 +89,8 @@ export type Intent =
   | { kind: 'dismount' }
   | { kind: 'place-bandit-on-honse'; honseId: EntityId }
   | { kind: 'respawn' }
+  | { kind: 'call-cattle'; radius: number }
+  | { kind: 'dev-cheat'; cheat: DevCheat }
   | { kind: 'dialogue'; graphId: string; nodeId: string; phase: 'enter' | 'option' | 'close'; optionIndex?: number; npcX?: number; npcY?: number }
 
 export function submitIntent(intent: Intent): boolean {
@@ -142,6 +150,8 @@ export function applyIntent(peerId: PeerId, intent: Intent): boolean {
     case 'dismount': return withPlayer(peerId, p => dismountPlayer(p))
     case 'place-bandit-on-honse': return withPlayer(peerId, p => placeBanditOnHonse(p, intent.honseId))
     case 'respawn': return withPlayer(peerId, p => respawn(p))
+    case 'call-cattle': return withPlayer(peerId, p => callCattle(peerId, p, intent.radius))
+    case 'dev-cheat': return withPlayer(peerId, p => applyDevCheat(p, intent.cheat))
     case 'dialogue': return withPlayer(peerId, p => applyDialogue(p, intent))
   }
 }
@@ -282,16 +292,26 @@ function applyDialogue(p: PlayerState, intent: Extract<Intent, { kind: 'dialogue
   }
 }
 
-function meleeAttack(p: PlayerState, x: number, y: number): boolean {
+export function meleeTargetAt(p: PlayerState, x: number, y: number): boolean {
   const held = p.inventory[p.selectedInventorySlot]
-  const damage = meleeDamage(held ? ITEMS[held.type] : undefined)
-  if (damage <= 0) return false
-  const now = sharedState.gameTime
-  if (now - p.lastSwingAt < CHOP_COOLDOWN_MS) return false
+  if (meleeDamage(held ? ITEMS[held.type] : undefined) <= 0) return false
+  if (sharedState.gameTime - p.lastSwingAt < CHOP_COOLDOWN_MS) return false
   const from = playerPos(p)
   const dx = x - from.x
   const dy = y - from.y
   if (dx * dx + dy * dy > TOOL_RANGE * TOOL_RANGE) return false
+  const space = p.interior?.key
+  if (space === undefined && coyoteHitAt(x, y)) return true
+  if (banditHitIn(space, x, y)) return true
+  return space === undefined && !!findHonseAt(sharedState.honses, x, y, p.mounted)
+}
+
+function meleeAttack(p: PlayerState, x: number, y: number): boolean {
+  if (!meleeTargetAt(p, x, y)) return false
+  const held = p.inventory[p.selectedInventorySlot]
+  const damage = meleeDamage(held ? ITEMS[held.type] : undefined)
+  const now = sharedState.gameTime
+  const from = playerPos(p)
   const space = p.interior?.key
   let hit = false
   if (space === undefined && meleeCoyoteAt(x, y, damage, from.x, from.y)) hit = true
@@ -306,6 +326,26 @@ function meleeAttack(p: PlayerState, x: number, y: number): boolean {
   if (!hit) return false
   p.lastSwingAt = now
   return true
+}
+
+function callCattle(peerId: PeerId, p: PlayerState, radius: number): boolean {
+  if (p.interior) return false
+  const from = playerPos(p)
+  const called = cattleNear(sharedState.honses, from.x, from.y, Math.min(radius, CALL_RADIUS))
+  for (const h of called) {
+    h.calledBy = peerId
+    h.calledUntil = sharedState.gameTime + CALL_FOLLOW_MS
+  }
+  return called.length > 0
+}
+
+function applyDevCheat(p: PlayerState, cheat: DevCheat): boolean {
+  switch (cheat.kind) {
+    case 'item': return p.inventoryAddAnywhere({ type: cheat.type, count: cheat.count }) > 0
+    case 'gold': p.addGold(cheat.amount); return true
+    case 'health': p.changeHealth(cheat.amount); return true
+    case 'speed': p.playerSpeedOverride = cheat.value; return true
+  }
 }
 
 function withPlayer(peerId: PeerId, act: (player: PlayerState) => boolean): boolean {

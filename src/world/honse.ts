@@ -1,9 +1,21 @@
 import type { TroughKind } from './troughs'
 import type { EntityId } from '../game/sharedState'
-import { steerAround, steerStep, type Mover } from './sightline'
+import { blockedPointOnLine, slideMove, steerAround, steerStep, type Mover } from './sightline'
 import { nearestTarget, type AiTarget } from '../game/aiTargets'
+import { pathSpeedMultiplier } from './paths'
+import { tileRisesAbove } from './elevation'
+import type { PeerId } from '../game/playerState'
 
 const HONSE_STEER_PROBE = 36
+const AVOID_ROOM_PROBE = 160
+const AVOID_CORNERED_MIN = 0.35
+export const CALL_RADIUS = 300
+export const HONSE_FEET_DY = 12
+export const CALL_PROMPT_RADIUS = 600
+export const CALL_FOLLOW_MS = 6000
+export const CALL_KEY = 'F'
+export const CALL_OVAL_RATIO = 0.5
+
 const HONSE_SLIDE_COMMIT_MS = 600
 const HONSE_PICK_MARGIN = 14
 export const MOUNT_RANGE = 80
@@ -21,6 +33,8 @@ export const HONSE_FEED_MIN_GAP = 56
 export type HonseMode = 'idle' | 'flee' | 'seek_food' | 'seek_water' | 'charge_orient' | 'charge_dash' | 'charge_recover'
 
 export interface Honse extends Mover {
+  calledBy: PeerId | null
+  calledUntil: number
   id: EntityId
   slideDirX: number
   slideDirY: number
@@ -124,6 +138,8 @@ interface HonseTraits {
   herds: boolean
   avoidsPlayer: boolean
   picksCoat: boolean
+  avoidsSlopes: boolean
+  callable: boolean
   canCharge: boolean
   hasLead: boolean
   bellable: boolean
@@ -189,7 +205,8 @@ export const HONSE_TUNING: Record<HonseSpecies, HonseTuning> = {
   honse: HONSE_DEFAULTS,
   bison: {
     ...HONSE_DEFAULTS,
-    bellCohesion: 150,
+    bellCohesion: 40,
+    bellFollowSpeed: 140,
     walkSpeed: 75,
     catchOffsetX: -18,
     catchOffsetY: 0,
@@ -225,7 +242,8 @@ export const HONSE_TUNING: Record<HonseSpecies, HonseTuning> = {
   },
   longhorn: {
     ...HONSE_DEFAULTS,
-    bellCohesion: 150,
+    bellCohesion: 40,
+    bellFollowSpeed: 140,
     walkSpeed: 75,
     catchOffsetX: -18,
     catchOffsetY: 0,
@@ -262,9 +280,9 @@ export const HONSE_TUNING: Record<HonseSpecies, HonseTuning> = {
 }
 
 export const HONSE_TRAITS: Record<HonseSpecies, HonseTraits> = {
-  honse:    { tameable: true,  mountable: true,  needsTrough: true,  herds: true, avoidsPlayer: true, picksCoat: true,  canCharge: false, hasLead: false, bellable: true },
-  bison:    { tameable: false, mountable: false, needsTrough: false, herds: true, avoidsPlayer: true, picksCoat: false, canCharge: true,  hasLead: true,  bellable: true },
-  longhorn: { tameable: false, mountable: false, needsTrough: false, herds: true, avoidsPlayer: true, picksCoat: false, canCharge: true,  hasLead: true,  bellable: true },
+  honse:    { tameable: true,  mountable: true,  needsTrough: true,  herds: true, avoidsPlayer: true, picksCoat: true,  canCharge: false, hasLead: false, bellable: true, avoidsSlopes: false, callable: false },
+  bison:    { tameable: false, mountable: false, needsTrough: false, herds: true, avoidsPlayer: true, picksCoat: false, canCharge: true,  hasLead: true,  bellable: true, avoidsSlopes: true, callable: true },
+  longhorn: { tameable: false, mountable: false, needsTrough: false, herds: true, avoidsPlayer: true, picksCoat: true, canCharge: true,  hasLead: true,  bellable: true, avoidsSlopes: true, callable: true },
 }
 
 export const HONSE_MAX_HEALTH = HONSE_TUNING.honse.maxHealth
@@ -294,10 +312,13 @@ function pickCoat(rng: () => number): number {
   return HONSE_COLORS[0][0]
 }
 
+const LONGHORN_SPOTTED_CHANCE = 0.5
+
 function pickHonseSprite(species: HonseSpecies, rng: () => number): { sprite: string, tinted: boolean } {
   if (!HONSE_TRAITS[species].picksCoat) {
     return { sprite: species, tinted: false }
   }
+  if (species === 'longhorn') return { sprite: rng() < LONGHORN_SPOTTED_CHANCE ? 'longhorn_spotted' : 'longhorn', tinted: false }
   const roll = rng()
   if (roll < 0.12) return { sprite: rng() < 0.5 ? 'honse_spotted' : 'honse_spotted_brown', tinted: false }
   if (roll < 0.24) return { sprite: 'honse_palomino', tinted: false }
@@ -316,6 +337,9 @@ export function createHonse(id: EntityId, x: number, y: number, rng: () => numbe
     x, y,
     vx: 0, vy: 0,
     steerSide: 1,
+    lift: 0,
+    calledBy: null,
+    calledUntil: 0,
     slideDirX: 0,
     slideDirY: 0,
     slideUntil: 0,
@@ -489,7 +513,7 @@ function buildHerdGrid(honses: Map<EntityId, Honse>, mountedIds: ReadonlySet<Ent
   return grid
 }
 
-function followLeadSteer(self: Honse, lead: Honse, speed: number, distMul: number): { vx: number; vy: number } {
+function followLeadSteer(self: Honse, lead: { x: number; y: number }, speed: number, distMul: number): { vx: number; vy: number } {
   const dx = lead.x - self.x
   const dy = lead.y - self.y
   const d = Math.sqrt(dx * dx + dy * dy)
@@ -536,6 +560,7 @@ function getHerdSteer(
   grid: HerdGrid,
   leadByHerdId: Map<number, EntityId>,
   bellLead: Honse | null,
+  caller: { x: number; y: number } | null,
 ): { vx: number; vy: number } {
   const selfT = HONSE_TUNING[self.species]
   const selfTraits = HONSE_TRAITS[self.species]
@@ -575,7 +600,12 @@ function getHerdSteer(
   let vx = 0, vy = 0
   let cohesion = 0
 
-  if (bellLead) {
+  if (caller) {
+    const follow = followLeadSteer(self, caller, selfT.bellFollowSpeed, selfT.bellFollowDistMul)
+    vx += follow.vx
+    vy += follow.vy
+    cohesion = selfT.bellCohesion
+  } else if (bellLead) {
     const follow = followLeadSteer(self, bellLead, selfT.bellFollowSpeed, selfT.bellFollowDistMul)
     vx += follow.vx
     vy += follow.vy
@@ -620,9 +650,16 @@ function steerAlong(
   dirX: number, dirY: number,
   maxStep: number,
   blocked: (px: number, py: number) => boolean,
+  slowNearWalls: boolean,
+  avoidAt?: (px: number, py: number) => boolean,
 ): { dirX: number; dirY: number; moved: boolean; turned: boolean } | null {
+  if (slowNearWalls) {
+    const wall = blockedPointOnLine(h.x, h.y, h.x + dirX * AVOID_ROOM_PROBE, h.y + dirY * AVOID_ROOM_PROBE, blocked)
+    const room = wall ? Math.hypot(wall.x - h.x, wall.y - h.y) / AVOID_ROOM_PROBE : 1
+    maxStep *= Math.max(AVOID_CORNERED_MIN, Math.min(1, room))
+  }
   const lookahead = Math.max(HONSE_STEER_PROBE, maxStep)
-  return steerStep(h, h.x + dirX * lookahead, h.y + dirY * lookahead, maxStep, HONSE_STEER_PROBE, blocked)
+  return steerStep(h, h.x + dirX * lookahead, h.y + dirY * lookahead, maxStep, HONSE_STEER_PROBE, blocked, true, avoidAt)
 }
 
 export function updateHonses(
@@ -652,8 +689,10 @@ export function updateHonses(
   for (const h of honses.values()) {
     if (mountedIds.has(h.id)) continue
     const id = h.id
+    const move = step * pathSpeedMultiplier(h.x, h.y + HONSE_FEET_DY + h.lift)
     const playerPos = nearestTarget(targets, h.x, h.y)
     const blocked = (px: number, py: number) => collidesAt(px, py, id)
+    const avoidSlopes = HONSE_TRAITS[h.species].avoidsSlopes ? (px: number, py: number) => tileRisesAbove(px, py + h.lift, h.lift) : undefined
 
     if (h.dying || now < h.knockbackUntil) continue
     if (now < h.feedUntil) { h.vx = 0; h.vy = 0; continue }
@@ -661,6 +700,7 @@ export function updateHonses(
     const t = HONSE_TUNING[h.species]
     const traits = HONSE_TRAITS[h.species]
     const bellLead = traits.bellable && traits.herds && !h.tame && !h.belled ? nearestBellLead(h, bellLeads) : null
+    const caller = now < h.calledUntil && h.mode !== 'flee' ? targets.find(tg => tg.peerId === h.calledBy) ?? null : null
 
     if (traits.needsTrough) {
       if (h.nextHungerTickAt === 0) h.nextHungerTickAt = now + HONSE_HUNGER_TICK_MS + 800 + Math.floor((id * 547) % 2200)
@@ -675,7 +715,7 @@ export function updateHonses(
       }
     }
 
-    if (traits.canCharge && h.isLead && playerPos && h.mode !== 'charge_orient' && h.mode !== 'charge_dash' && h.mode !== 'charge_recover' && now >= h.chargeCooldownUntil) {
+    if (traits.canCharge && !caller && h.isLead && playerPos && h.mode !== 'charge_orient' && h.mode !== 'charge_dash' && h.mode !== 'charge_recover' && now >= h.chargeCooldownUntil) {
       const pdx = h.x - playerPos.x
       const pdy = h.y - playerPos.y
       if (pdx * pdx + pdy * pdy < t.avoidRadius * t.avoidRadius) {
@@ -727,17 +767,7 @@ export function updateHonses(
     if (h.mode === 'charge_dash') {
       const vx = h.fleeDirX * t.chargeDashSpeed
       const vy = h.fleeDirY * t.chargeDashSpeed
-      let blocked = false
-      if (vx !== 0) {
-        const nextX = h.x + vx * step
-        if (collidesAt(nextX, h.y, id)) blocked = true
-        else h.x = nextX
-      }
-      if (vy !== 0) {
-        const nextY = h.y + vy * step
-        if (collidesAt(h.x, nextY, id)) blocked = true
-        else h.y = nextY
-      }
+      const blocked = slideMove(h, vx * move, vy * move, (px, py) => collidesAt(px, py, id), true)
       h.vx = vx
       h.vy = vy
       if (blocked || now >= h.modeUntil) {
@@ -753,14 +783,7 @@ export function updateHonses(
       const factor = Math.max(0, remaining / t.chargeRecoverMs)
       const vx = h.fleeDirX * t.chargeDashSpeed * factor
       const vy = h.fleeDirY * t.chargeDashSpeed * factor
-      if (vx !== 0) {
-        const nextX = h.x + vx * step
-        if (!collidesAt(nextX, h.y, id)) h.x = nextX
-      }
-      if (vy !== 0) {
-        const nextY = h.y + vy * step
-        if (!collidesAt(h.x, nextY, id)) h.y = nextY
-      }
+      slideMove(h, vx * move, vy * move, (px, py) => collidesAt(px, py, id), true)
       h.vx = vx
       h.vy = vy
       if (now >= h.modeUntil) {
@@ -807,16 +830,21 @@ export function updateHonses(
     }
 
     let avoiding = false
-    if (!moved && traits.avoidsPlayer && !h.tame && playerPos && !(tether && mountedIds.size > 0)) {
+    if (!moved && !caller && traits.avoidsPlayer && !h.tame && playerPos && !(tether && mountedIds.size > 0)) {
       const ax = h.x - playerPos.x
       const ay = h.y - playerPos.y
       const distSq = ax * ax + ay * ay
       if (distSq < t.avoidRadius * t.avoidRadius && distSq > 0.0001) {
         const dist = Math.sqrt(distSq)
         const proximity = 1 - dist / t.avoidRadius
-        const speed = (t.avoidSpeedMin + (t.avoidSpeedMax - t.avoidSpeedMin) * proximity) * h.speedMul
-        h.vx = (ax / dist) * speed
-        h.vy = (ay / dist) * speed
+        const fleeX = ax / dist
+        const fleeY = ay / dist
+        const wall = blockedPointOnLine(h.x, h.y, h.x + fleeX * AVOID_ROOM_PROBE, h.y + fleeY * AVOID_ROOM_PROBE, blocked)
+        const room = wall ? Math.hypot(wall.x - h.x, wall.y - h.y) / AVOID_ROOM_PROBE : 1
+        const roomScale = Math.max(AVOID_CORNERED_MIN, Math.min(1, room))
+        const speed = (t.avoidSpeedMin + (t.avoidSpeedMax - t.avoidSpeedMin) * proximity) * h.speedMul * roomScale
+        h.vx = fleeX * speed
+        h.vy = fleeY * speed
         avoiding = true
       }
     }
@@ -825,7 +853,7 @@ export function updateHonses(
       const remaining = h.modeUntil - now
       const ease = remaining < t.spookEaseMs ? remaining / t.spookEaseMs : 1
       const speed = h.fleeSpeed * h.speedMul * ease
-      const r = speed > 0 ? steerAlong(h, h.fleeDirX, h.fleeDirY, speed * step, blocked) : null
+      const r = speed > 0 ? steerAlong(h, h.fleeDirX, h.fleeDirY, speed * move, blocked, false) : null
       if (r?.turned) {
         h.fleeDirX = r.dirX
         h.fleeDirY = r.dirY
@@ -846,7 +874,7 @@ export function updateHonses(
 
     if (!moved && !avoiding && now < h.leaveUntil) {
       const speed = t.walkSpeed * h.speedMul
-      const r = steerAlong(h, h.leaveDirX, h.leaveDirY, speed * step, blocked)
+      const r = steerAlong(h, h.leaveDirX, h.leaveDirY, speed * move, blocked, true, avoidSlopes)
       if (r) {
         h.leaveDirX = r.dirX
         h.leaveDirY = r.dirY
@@ -950,7 +978,7 @@ export function updateHonses(
             }
             const seekLen = Math.sqrt(vx * vx + vy * vy)
             if (seekLen > 0) {
-              const r = steerAlong(h, vx / seekLen, vy / seekLen, seekLen * step, blocked)
+              const r = steerAlong(h, vx / seekLen, vy / seekLen, seekLen * move, blocked, true, avoidSlopes)
               vx = r ? r.dirX * seekLen : 0
               vy = r ? r.dirY * seekLen : 0
             }
@@ -972,7 +1000,7 @@ export function updateHonses(
 
     if (!moved) {
       if (!avoiding) {
-        if (bellLead || (traits.hasLead && !h.isLead && !h.belled)) {
+        if (caller || bellLead || (traits.hasLead && !h.isLead && !h.belled)) {
           h.vx = 0
           h.vy = 0
           h.mode = 'idle'
@@ -985,7 +1013,7 @@ export function updateHonses(
       let vy = h.vy
 
       if (!h.tame && traits.herds) {
-        const steer = getHerdSteer(honses, h, herdGrid, leadByHerdId, bellLead)
+        const steer = getHerdSteer(honses, h, herdGrid, leadByHerdId, bellLead, caller)
         vx += steer.vx
         vy += steer.vy
       }
@@ -999,7 +1027,7 @@ export function updateHonses(
         const sliding = now < h.slideUntil
         const dirX = sliding ? h.slideDirX : vx / vlen
         const dirY = sliding ? h.slideDirY : vy / vlen
-        const r = steerAlong(h, dirX, dirY, vlen * step, blocked)
+        const r = steerAlong(h, dirX, dirY, vlen * move, blocked, !avoiding, avoidSlopes)
         if (r) faceX = r.dirX
         if (r?.turned) {
           h.slideDirX = r.dirX
@@ -1019,4 +1047,16 @@ export function updateHonses(
       }
     }
   }
+}
+
+export function cattleNear(honses: Map<EntityId, Honse>, x: number, y: number, radius: number): Honse[] {
+  const rSq = radius * radius
+  const out: Honse[] = []
+  for (const h of honses.values()) {
+    if (h.dying || !HONSE_TRAITS[h.species].callable) continue
+    const dx = h.x - x
+    const dy = (h.y - y) / CALL_OVAL_RATIO
+    if (dx * dx + dy * dy <= rSq) out.push(h)
+  }
+  return out
 }

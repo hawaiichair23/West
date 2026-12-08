@@ -1,6 +1,7 @@
 import type { EntityId } from '../game/sharedState'
-import { steerToward, type Mover } from './sightline'
+import { slideMove, steerToward, type Mover } from './sightline'
 import { homeFocus, nearestTarget, type AiFocus, type AiTarget } from '../game/aiTargets'
+import { pathSpeedMultiplier } from './paths'
 
 const COYOTE_STEER_PROBE = 28
 
@@ -122,6 +123,7 @@ export function createCoyote(id: EntityId, x: number, y: number): Coyote {
     id,
     x, y, vx: 0, vy: 0,
     steerSide: 1,
+    slideDirX: 0, slideDirY: 0, slideUntil: 0, lift: 0,
     facingRight: true, facingLockedUntil: 0,
     state: 'roam',
     locusAngle: 0, locusInit: false, nextOrbitAt: 0,
@@ -174,15 +176,13 @@ export function updateCoyotes(
   const step = dt / 1000
   for (const c of coyotes) {
     if (c.dying) continue
+    const move = step * pathSpeedMultiplier(c.x, c.y)
     const player: AiFocus = nearestTarget(targets, c.x, c.y) ?? homeFocus(c.homeX, c.homeY)
     const playerMounted = player.mounted
     const playerSafe = player.safe
 
     if (gameTime < c.knockbackUntil) {
-      const nx = c.x + c.vx * step
-      if (!collidesAt(nx, c.y)) c.x = nx
-      const ny = c.y + c.vy * step
-      if (!collidesAt(c.x, ny)) c.y = ny
+      slideMove(c, c.vx * step, c.vy * step, collidesAt, true)
       continue
     }
 
@@ -206,14 +206,7 @@ export function updateCoyotes(
           c.facingLockedUntil = gameTime + FACING_LOCK_MS
         }
       }
-      if (vx !== 0) {
-        const nx = c.x + vx * step
-        if (!collidesAt(nx, c.y)) c.x = nx
-      }
-      if (vy !== 0) {
-        const ny = c.y + vy * step
-        if (!collidesAt(c.x, ny)) c.y = ny
-      }
+      slideMove(c, vx * move, vy * move, collidesAt, true)
       const rx = c.x - tether.x
       const ry = c.y - tether.y
       const dsq = rx * rx + ry * ry
@@ -256,11 +249,11 @@ export function updateCoyotes(
     let moved = false
     if (c.state === 'lunge') {
       const m = getCoyoteMouthAnchor(c)
-      moved = steerToward(c, player.x - (m.x - c.x), player.y - (m.y - c.y), LUNGE_SPEED, step, COYOTE_STEER_PROBE, collidesAt)
+      moved = steerToward(c, player.x - (m.x - c.x), player.y - (m.y - c.y), LUNGE_SPEED, move, COYOTE_STEER_PROBE, collidesAt, true)
     } else if (c.state === 'retreat') {
       const awayX = c.x - (pdx / playerDist) * RETREAT_DIST
       const awayY = c.y - (pdy / playerDist) * RETREAT_DIST
-      moved = steerToward(c, awayX, awayY, LUNGE_SPEED, step, COYOTE_STEER_PROBE, collidesAt)
+      moved = steerToward(c, awayX, awayY, LUNGE_SPEED, move, COYOTE_STEER_PROBE, collidesAt, true)
     } else {
       const ldx = c.locusX - c.x
       const ldy = c.locusY - c.y
@@ -293,7 +286,7 @@ export function updateCoyotes(
         c.vx = 0
         c.vy = 0
       } else {
-        moved = steerToward(c, c.targetX, c.targetY, WALK_SPEED, step, COYOTE_STEER_PROBE, collidesAt)
+        moved = steerToward(c, c.targetX, c.targetY, WALK_SPEED, move, COYOTE_STEER_PROBE, collidesAt, true)
       }
     }
 
@@ -317,7 +310,7 @@ export function updateCoyotes(
     }
 
     if (c.state === 'roam') {
-      const intended = Math.sqrt(c.vx * c.vx + c.vy * c.vy) * step
+      const intended = Math.sqrt(c.vx * c.vx + c.vy * c.vy) * move
       if (intended > 0.001) {
         const actual = Math.sqrt((c.x - preX) * (c.x - preX) + (c.y - preY) * (c.y - preY))
         if (actual < intended * SLOW_FRAC) {

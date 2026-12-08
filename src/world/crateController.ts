@@ -18,6 +18,7 @@ import { spawnDrop, IDENTITY_SPACE } from './droppedItems'
 import { PLOT_SIZE } from './plotConstants'
 import type { PlayerState } from '../game/playerState'
 import { isSimulating } from '../game/net/session'
+import { chaseVelocity } from './physicsChase'
 
 const CRATE_SPILL_RADIUS = 48
 export const CRATE_HIT_RADIUS = 26
@@ -278,7 +279,7 @@ export class CrateController {
     }
   }
 
-  update() {
+  update(dt: number) {
     for (const crate of state.placedCrates.values()) {
       if (crate.interior === this.deps.interiorKey && !this.views.has(crate.id)) this.spawnView(crate)
     }
@@ -295,7 +296,7 @@ export class CrateController {
         view.crate.y = body.position.y
       } else {
         if (body.isSleeping) { body.isSleeping = false; (body as any).sleepCounter = 0 }
-        this.deps.scene.matter.body.setVelocity(body, { x: view.crate.x - body.position.x, y: view.crate.y - body.position.y })
+        chaseVelocity(this.deps.scene, body, view.crate.x, view.crate.y, dt)
       }
       const { x, y } = body.position
       view.sprite.setPosition(x, y).setDepth(y + this.deps.depthOffset)

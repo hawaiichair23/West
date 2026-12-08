@@ -5,7 +5,8 @@ import { CarriedBanditView } from '../world/carriedBanditView'
 import { state, PLAYER_DEPTH_DY, CHEST_SLOTS } from '../game/state'
 import { ITEMS, type ItemType, type ItemStack } from '../items/types'
 import { getLocalPlayer, getPlayer, LOCAL_PEER_ID, playerTexture, type PeerId } from '../game/playerState'
-import { submitIntent } from '../game/intents'
+import { consumeHurt, playHurtBlink } from '../world/hurtBlink'
+import { meleeTargetAt, submitIntent } from '../game/intents'
 import { aiTargets } from '../game/aiTargets'
 import { interiorLayout, INTERIOR_SCALE, INTERIOR_SPEED_BONUS, INTERIOR_DECOR_SCALE_MULT, INTERIOR_CONTAINER_SCALE_MULT, INTERIOR_PLAYER_SCALE, INTERIOR_MANACLE_ICON_DY, INTERIOR_MANACLE_ICON_SCALE } from '../game/interiors'
 import { UI } from './UI'
@@ -64,7 +65,6 @@ export interface Presence {
   ctx: WorldContext
   camera: Phaser.Cameras.Scene2D.Camera
   update: (dt: number) => void
-  hurtBlink: () => void
   onCratePointerDown: (p: Phaser.Input.Pointer) => void
   setCrateHovered: (hovered: boolean) => void
   detach: () => void
@@ -97,8 +97,6 @@ const INTERIOR_CRATE_DEPTH_OFFSET = 0
 const INTERACT_RANGE = 80
 const INTERIOR_PLACE_PREVIEW_SCALE = 1.25
 const PLAYER_HALF = 5 * INTERIOR_SCALE
-const HURT_BLINK_DELAY = 100
-const HURT_BLINK_COUNT = 9
 const ROOM_ROPE_COLOR = 0x5C3A1A
 
 export function buildRoom(scene: Phaser.Scene, config: RoomConfig): Room {
@@ -403,7 +401,7 @@ export function buildRoom(scene: Phaser.Scene, config: RoomConfig): Room {
     if (state.gameTime < p.invulnerableUntil) return false
     p.changeHealth(-amount)
     p.invulnerableUntil = state.gameTime + PLAYER_IFRAME_MS
-    if (peerId === LOCAL_PEER_ID) presence?.hurtBlink()
+    p.hurtCount++
     return true
   }
 
@@ -469,7 +467,7 @@ export function buildRoom(scene: Phaser.Scene, config: RoomConfig): Room {
       }
     }
 
-    crates.update()
+    crates.update(dt)
     placedDecor.sync()
     if (simulating) bandits?.simulate(dt)
     bandits?.sync()
@@ -515,6 +513,7 @@ function attachPresence(room: RoomParts, opts: PresenceOptions): Presence {
   outlineIcon(player, COLORS.black)
   const here = { key: room.stateKey, x: room.playerStart.x, y: room.playerStart.y }
   getLocalPlayer().interior = here
+  consumeHurt(LOCAL_PEER_ID, getLocalPlayer().hurtCount)
   const remotePlayers = new RemotePlayerViews(scene, room.stateKey, {
     scale: INTERIOR_PLAYER_SCALE,
     depthDY: PLAYER_DEPTH_DY * INTERIOR_SCALE,
@@ -630,7 +629,7 @@ function attachPresence(room: RoomParts, opts: PresenceOptions): Presence {
     tryMount: () => false,
     tryDismount: () => false,
 
-    tryAxeEnemy: (wx, wy) => submitIntent({ kind: 'melee', x: wx, y: wy }),
+    tryAxeEnemy: (wx, wy) => meleeTargetAt(getLocalPlayer(), wx, wy) && submitIntent({ kind: 'melee', x: wx, y: wy }),
     tryPlaceCrate: (wx, wy) => submitIntent({ kind: 'place-crate', x: wx, y: wy }),
     tryPlaceDecor: (wx, wy) => submitIntent({ kind: 'place-decor', x: wx, y: wy }),
     tryOpenCrate: (targetId) => {
@@ -692,28 +691,14 @@ function attachPresence(room: RoomParts, opts: PresenceOptions): Presence {
 
   let blinkEvent: Phaser.Time.TimerEvent | null = null
   const hurtBlink = () => {
-    if (blinkEvent) blinkEvent.remove(false)
-    player.setTexture('player_hurt')
-    player.setVisible(false)
-    const event = scene.time.addEvent({
-      delay: HURT_BLINK_DELAY,
-      repeat: HURT_BLINK_COUNT,
-      callback: () => {
-        if (event.repeatCount === 0) {
-          player.setVisible(true)
-          player.setTexture(playerTexture(getLocalPlayer()))
-          blinkEvent = null
-        } else {
-          player.setVisible(!player.visible)
-        }
-      },
-    })
-    blinkEvent = event
+    blinkEvent?.remove(false)
+    blinkEvent = playHurtBlink(scene, player, () => playerTexture(getLocalPlayer()), () => { blinkEvent = null })
   }
 
   const update = (dt: number) => {
     remotePlayers.sync()
     const self = getLocalPlayer()
+    if (consumeHurt(LOCAL_PEER_ID, self.hurtCount)) hurtBlink()
     here.x = player.x
     here.y = player.y
     self.interior = here
@@ -869,7 +854,6 @@ function attachPresence(room: RoomParts, opts: PresenceOptions): Presence {
     ctx,
     camera,
     update,
-    hurtBlink,
     onCratePointerDown: (p) => {
       if (!p.leftButtonDown()) return
       const wp = camera.getWorldPoint(p.x, p.y)

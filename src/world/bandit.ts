@@ -1,6 +1,6 @@
 import { ITEMS, type ItemStack } from '../items/types'
 import type { EntityId } from '../game/sharedState'
-import { blockedPointOnLine, steerToward, type Mover } from './sightline'
+import { blockedPointOnLine, slideMove, steerToward, type Mover } from './sightline'
 import { homeFocus, nearestTarget, type AiFocus, type AiTarget } from '../game/aiTargets'
 import type { PeerId } from '../game/playerState'
 
@@ -331,6 +331,7 @@ export function createBandit(id: EntityId, x: number, y: number, name: string, b
     id,
     x, y, vx: 0, vy: 0,
     steerSide: 1,
+    slideDirX: 0, slideDirY: 0, slideUntil: 0, lift: 0,
     facingRight: true, facingLockedUntil: 0,
     active: false,
     lastInRangeAt: 0,
@@ -560,7 +561,7 @@ function steerTo(
   const dx = tx - b.x
   const dy = ty - b.y
   if (dx * dx + dy * dy <= ARRIVE * ARRIVE) { b.vx = 0; b.vy = 0; return false }
-  return steerToward(b, tx, ty, speed, step, BANDIT_STEER_PROBE, collidesAt)
+  return steerToward(b, tx, ty, speed, step, BANDIT_STEER_PROBE, collidesAt, b.interiorKey === undefined)
 }
 
 function updateFacing(b: Bandit, gameTime: number, towardX: number) {
@@ -614,10 +615,7 @@ export function updateBandits(
     }
 
     if (gameTime < b.knockbackUntil) {
-      const nx = b.x + b.vx * step
-      if (!collidesAt(nx, b.y)) b.x = nx
-      const ny = b.y + b.vy * step
-      if (!collidesAt(b.x, ny)) b.y = ny
+      slideMove(b, b.vx * step, b.vy * step, collidesAt, b.interiorKey === undefined)
       continue
     }
 

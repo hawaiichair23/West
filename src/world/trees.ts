@@ -70,6 +70,13 @@ export function promoteSaplingToMature(entry: TreeEntry): void {
   entry.plantedAt = undefined
 }
 
+export function syncFelledWildTrees(): void {
+  for (const key of state.felledWorldTrees) {
+    const t = wildTrees.get(key)
+    if (t && t.stage !== 'stump') t.stage = 'stump'
+  }
+}
+
 export function* allTrees(): Generator<TreeEntry> {
   yield* state.plantedTrees
   yield* wildTrees.values()

@@ -15,6 +15,8 @@ export interface PresenceState {
   playerInWorld: boolean
   interior: { key: string; x: number; y: number } | null
   mount: TransformTuple | null
+  mountFacingRight: boolean | null
+  selectedInventorySlot: number
 }
 
 export type RejectReason = 'wrong-password' | 'full' | 'duplicate'

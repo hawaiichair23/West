@@ -37,6 +37,9 @@ export interface DropSpace {
   attractRadius: number
 }
 
+let dropHook: ((x: number, y: number, stack: ItemStack) => void) | null = null
+export function setDropHook(fn: typeof dropHook) { dropHook = fn }
+
 export function spawnDrop(items: DroppedItem[], toStored: SpaceMap, x: number, y: number, stack: ItemStack, flyFromX: number | undefined, delayMs: number) {
   const s = toStored(x, y)
   const now = state.gameTime
@@ -50,6 +53,7 @@ export function spawnDrop(items: DroppedItem[], toStored: SpaceMap, x: number, y
     fromX: flyFromX === undefined ? undefined : toStored(flyFromX, y).x,
     pickupAt: now + delayMs + PICKUP_DELAY_MS,
   })
+  dropHook?.(x, y, stack)
 }
 
 export function stepDrops(items: DroppedItem[], collectors: DropCollector[], now: number, space: DropSpace): DropPickup[] {
@@ -107,7 +111,6 @@ export interface DroppedItemDeps {
   items: DroppedItem[]
   scaleMult: number
   outlineColor: number | null
-  onDrop?: (x: number, y: number, stack: ItemStack) => void
 }
 
 export class DroppedItemController {
@@ -121,7 +124,6 @@ export class DroppedItemController {
 
   drop(x: number, y: number, stack: ItemStack, flyFromX?: number, delayMs = 0) {
     spawnDrop(this.deps.items, this.deps.toStored, x, y, stack, flyFromX, delayMs)
-    this.deps.onDrop?.(x, y, stack)
   }
 
   destroy() {

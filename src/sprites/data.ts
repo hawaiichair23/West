@@ -3394,8 +3394,34 @@ export const HONSE_SORREL_SOCKS_FEED: Sprite = recolorFeed('#8B3A26')
 export const HONSE_SPOTTED_FEED: Sprite = recolorFeed('#dce1e6')
 export const HONSE_SPOTTED_BROWN_FEED: Sprite = recolorFeed('#dce1e6')
 
-const lhornB = '#A0522D'
-export const LONGHORN: Sprite = BISON.map(row => row.map(c => c === null ? null : lhornB))
+const lhBrown = '#7A4A2A'
+const lhWhite = '#E8E2D6'
+const lhHorn = '#E8DCC0'
+const lhTip = '#5A4A3A'
+const LONGHORN_HORN_PIXELS: readonly [number, number, string][] = [
+  [1, 0, lhTip], [1, 5, lhTip],
+  [2, 0, lhHorn], [2, 1, lhHorn], [2, 2, lhHorn], [2, 3, lhHorn], [2, 4, lhHorn], [2, 5, lhHorn],
+]
+const LONGHORN_CLEARED: readonly [number, number][] = [[3, 1], [3, 3]]
+const LONGHORN_FILLED: readonly [number, number][] = [[3, 2]]
+const LONGHORN_SPOTS: readonly [number, number, number][] = [
+  [2, 7, 9], [3, 7, 10],
+  [4, 8, 11], [5, 8, 12], [6, 9, 11],
+  [5, 16, 19], [6, 15, 20], [7, 16, 20], [8, 17, 19],
+  [9, 11, 14], [10, 12, 14],
+  [6, 1, 3], [7, 1, 3], [8, 2, 3],
+  [12, 17, 19], [13, 17, 19],
+]
+function longhornCoat(body: string, spots: readonly [number, number, number][], spot: string): Sprite {
+  const out: Sprite = BISON.map(row => row.map(c => c === _ ? _ : body))
+  for (const [r, c] of LONGHORN_CLEARED) out[r][c] = _
+  for (const [r, c] of LONGHORN_FILLED) out[r][c] = body
+  for (const [r, c0, c1] of spots) for (let c = c0; c <= c1; c++) if (out[r][c] !== _) out[r][c] = spot
+  for (const [r, c, color] of LONGHORN_HORN_PIXELS) out[r][c] = color
+  return out
+}
+export const LONGHORN: Sprite = longhornCoat(lhBrown, [], lhBrown)
+export const LONGHORN_SPOTTED: Sprite = longhornCoat(lhWhite, LONGHORN_SPOTS, lhBrown)
 
 // Shared red hit-flash silhouette
 export const HONSE_HURT: Sprite = HONSE.map(row => row.map(cell => cell === _ ? _ : RD))
@@ -4371,6 +4397,7 @@ export const ALL_SPRITES: Record<string, Sprite> = {
   honse: HONSE,
   bison: BISON,
   longhorn: LONGHORN,
+  longhorn_spotted: LONGHORN_SPOTTED,
   longhouse: LONGHOUSE,
   honse_feed: HONSE_FEED,
   honse_hurt: HONSE_HURT,

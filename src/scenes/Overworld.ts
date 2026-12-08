@@ -6,13 +6,19 @@ import { cycleTroughFill, drainTroughGroup, findTroughIndex, hasTroughAt, neares
 import { DECOR_HIT_RADIUS, findDecorIndex, OVERWORLD_DECOR_SCALE_MULT } from '../world/decor'
 import { PlacedDecorController } from '../world/placedDecor'
 import { PLACES } from '../world/places'
-import { COLORS, FONT } from '../colors'
+import { COLORS, FONT, PLAYER_SHIRT_COLORS } from '../colors'
 import { UI } from './UI'
 import { advanceClock, stepWorld } from '../game/worldSim'
 import { stepBots } from '../game/botController'
 import { state, localState, BUILDINGS, createContainerContents, Terrain, TERRAIN_TILE, WOOD_TILE, WORLD_ORIGIN, PLAYER_DEPTH_DY, rollDepotOrder, type BuiltType, type PlotState } from '../game/state'
+import { distanceOutside, flatZones, FORT_NO_BUILD, FORT_RECT, STOCKYARDS_RECT } from '../world/flatZones'
 import { sharedState, worldSpawn, PLAYER_HALF, type EntityId, type PendingDig, type Pipe, type PlacedPost, type PostSpecies } from '../game/sharedState'
 import { getLocalPlayer, getPlayer, getPlayers, LOCAL_PEER_ID, playerTexture, type PeerId } from '../game/playerState'
+import { devFlags } from '../game/devFlags'
+import { consumeHurt, playHurtBlink } from '../world/hurtBlink'
+import { groundLiftAt, slopeSpeedMultiplier, slopeStep } from '../world/elevation'
+import { chaseVelocity } from '../world/physicsChase'
+import { clearPaths, pathSpeedMultiplier, registerPathPoints } from '../world/paths'
 import { aiTargets, mountedHonseIds, type AiTarget } from '../game/aiTargets'
 import { isSimulating, tickSession } from '../game/net/session'
 import { prepareRoom, syncRooms } from '../game/rooms'
@@ -35,8 +41,8 @@ import { hasFloorAt } from '../world/flooring'
 import { builtPlotNear, findPipeAt, plotsAdjacent } from '../world/pipes'
 import { addBuried, clearBuried, findDirtSpot, DEFAULT_DIG_SPRITE } from '../world/digging'
 import { KeyedViews } from '../world/keyedViews'
-import { addRockFormation, clearRocks, findMineTarget, isTileStanding, rockFormation, rockTile, ROCK_TILE, type RockFormation, type RockTile } from '../world/rocks'
-import { addWildTree, allTrees, clearWildTrees, findChoppableTree, treeFallDir, TREE_LOG_DX, TREE_REST_MS, TREE_SLIDE_MS, TREE_TIP_MS, type TreeEntry } from '../world/trees'
+import { addRockFormation, allRockTiles, clearRocks, findMineTarget, isTileStanding, rockFormation, rockTile, ROCK_TILE, type RockFormation, type RockTile } from '../world/rocks'
+import { addWildTree, allTrees, clearWildTrees, syncFelledWildTrees, findChoppableTree, treeFallDir, TREE_LOG_DX, TREE_REST_MS, TREE_SLIDE_MS, TREE_TIP_MS, type TreeEntry } from '../world/trees'
 import { ChunkTerrain } from '../world/chunkTerrain'
 import { WORLD_STRUCTURES, type WorldStructureType } from '../world/structures'
 import { scatterSites, SITE_TEMPLATES, trailYAtX, type PlacedSite } from '../world/sites'
@@ -48,8 +54,8 @@ import { drawDeedGhost, clearDeedGhost } from '../world/PlotPlacer'
 import { PLOT_SIZE } from '../world/plotConstants'
 import { RopeController, CAT_HONSE, CAT_WATER } from '../world/ropeController'
 import { ROPE_LEASH_LENGTH, ROPE_LEASH_SOFT_START, creatureTetherAnchor, dampenLeash, honseLeaderMap, honseTetherAnchors, isNearTiedRope, isRopeAttached, leashAnchor } from '../world/ropes'
-import { updateHonses, getHonseBodyAABB, createHonse, spookHonse, findHonseAt, HONSE_TUNING, HONSE_TRAITS, type HonseSpecies, type Honse, MOUNT_RANGE } from '../world/honse'
-import { submitIntent } from '../game/intents'
+import { updateHonses, getHonseBodyAABB, createHonse, spookHonse, findHonseAt, HONSE_TUNING, HONSE_TRAITS, type HonseSpecies, type Honse, MOUNT_RANGE, CALL_KEY, CALL_OVAL_RATIO, CALL_PROMPT_RADIUS, CALL_RADIUS, cattleNear, HONSE_FEET_DY } from '../world/honse'
+import { meleeTargetAt, submitIntent } from '../game/intents'
 import { HonseBellView } from '../world/honseBellView'
 import { CoyoteController } from '../world/coyoteController'
 import { BANDIT_MANACLE_ICON_DY, BANDIT_BULLET_DAMAGE, BODY_LOOT_RANGE, MANACLED_INTERACT_RANGE } from '../world/bandit'
@@ -58,7 +64,8 @@ import { CarriedBanditView } from '../world/carriedBanditView'
 import { CrateController, CRATE_HIT_RADIUS, findCrateAt, OVERWORLD_CONTAINER_SCALE_MULT, placeDeathChest } from '../world/crateController'
 import { GateController } from '../world/gateController'
 import { findGateAt, gateLayout, gateRow, GATE_GRID, GATE_DRAW_SCALE, GATE_POST_TEX, GATE_RAIL_TEX } from '../world/gates'
-import { DroppedItemController, IDENTITY_SPACE } from '../world/droppedItems'
+import { DroppedItemController, IDENTITY_SPACE, setDropHook } from '../world/droppedItems'
+import { drawBigTreeInto, allBigTrees, BIG_TREE_PARAMS, spawnBigTree, type BigTree } from '../world/bigTree'
 import { GRASS_BAND_W, inSafeZone } from '../world/safeZones'
 import { spawnCrumbs, spawnParticles, PLAYER_IFRAME_MS, BULLET_DAMAGE, CHOP_COOLDOWN_MS, ENEMY_KNOCKBACK_MS, placeGrave, GRAVE_SCALE, OVERWORLD_BULLET_W, OVERWORLD_BULLET_H, bulletsIn, createBulletSprite, fireHostile, gunReticle, playerHitBy, stepBullets, advanceBullets, type Bullet } from '../game/combat'
 import { updateTumbleweeds } from '../world/tumbleweed'
@@ -74,15 +81,7 @@ const MOUNTED_RAMP_MS = 2200
 const HORSE_GEAR_SPEEDS = [130, 200, 320]                        
 const PERMANENT_WEST_PX = 56000
 const PERMANENT_VERTICAL_PX = 10000
-const FORT_RECT = { minX: -52196, minY: 1444, maxX: -51284, maxY: 2060 }
-const FORT_MARGIN = 100
-
-const FORT_NO_BUILD = {
-  minX: FORT_RECT.minX - FORT_MARGIN, minY: FORT_RECT.minY - FORT_MARGIN,
-  maxX: FORT_RECT.maxX + FORT_MARGIN, maxY: FORT_RECT.maxY + FORT_MARGIN,
-}
 const FORT_EAST_NO_SCATTER = { minX: -51250, maxX: -49780, minY: 1320, maxY: 2100 }
-const FORT_WEST_DIRT = { minX: -53900, maxX: -52340, minY: 2720, maxY: 4178 }
 const GRASS_BAND_FADE = 600
 
 interface NoiseScatterShape {
@@ -139,7 +138,26 @@ const PRESTON_WAYPOINTS: { x: number; y: number }[] = [
 ]
 const DECOR_CULL_MARGIN = 400
 const DECOR_DEPTH = 0.6
+const CALL_RING_START = 40
+const CALL_RING_GROW_MS = 350
+const CALL_HOLD_MAX_MS = 1500
+const CALL_RING_WIDTH = 3
+const CALL_RING_DASHES = 24
+const CALL_RING_DASH_FILL = 0.5
+const CALL_RING_SPIN = 0.8
+const CALL_RING_DASH_POINTS = 6
+const CALL_PULSE_MS = 200
 const DECOR_CULL_INTERVAL_MS = 200
+const LONGHORN_HERD_COUNT = 6
+const LONGHORN_HERD_MIN = 5
+const LONGHORN_HERD_MAX = 10
+const LONGHORN_HERD_SPREAD = 250
+const LONGHORN_ZONE_CLEARANCE = 600
+const LONGHORN_TRAIL_OFFSET_MIN = 300
+const LONGHORN_TRAIL_OFFSET_MAX = 900
+const LONGHORN_EDGE_MARGIN = 400
+const LONGHORN_PLACE_ATTEMPTS = 40
+const HONSE_SPAWN_ROCK_CLEARANCE = 40
 const TREE_CULL_MARGIN = 400
 const TREE_CULL_DESTROY_MARGIN = 600   
 const OVERWORLD_CRATE_DEPTH_OFFSET = -8
@@ -186,6 +204,10 @@ const PLAYER_SHADOW: RemoteShadowStyle = { texture: 'tree_shadow', scale: 1.5, d
    
 
 type ObstacleKind = 'tree' | 'rock' | 'post' | 'building' | 'solid_building' | 'solid' | 'crate' | 'gate' | 'trough'
+type Obstacle = { x: number; y: number; w: number; h: number; kind: ObstacleKind; originX?: number; originY?: number }
+
+const OBSTACLE_GRID_CELL = 64
+const BODY_LIFT_EPSILON = 0.0001
 
 const WORLD_GEN_BLOCKER_KINDS: ReadonlySet<ObstacleKind> = new Set<ObstacleKind>(['rock', 'building', 'solid_building', 'solid'])
 
@@ -224,12 +246,20 @@ export class Overworld extends Phaser.Scene {
   private horseGear = 0
   private plotViews: Map<EntityId, PlotView> = new Map()
   private roofedHousePositions: { x: number; y: number }[] = []
-  private obstacles: { x: number; y: number; w: number; h: number; kind: ObstacleKind; originX?: number; originY?: number }[] = []
+  private obstacles: Obstacle[] = []
+  private obstacleGrid: Map<string, Obstacle[]> = new Map()
+  private obstacleGridFrame = -1
+  private bodyLifts: Map<EntityId, { x: number; y: number; groundY: number; groundVy: number; screenVx: number; screenVy: number }> = new Map()
   private worldBg!: Phaser.GameObjects.Rectangle
   private chunkTerrain!: ChunkTerrain
   private decorData: DecorItem[] = []
   private activeDecor: Map<number, Phaser.GameObjects.Sprite> = new Map()
-  private lastDecorCullAt = 0
+  private decorCullElapsed = 0
+  private callRing: Phaser.GameObjects.Graphics | null = null
+  private callHeldMs = 0
+  private callPulseMs = 0
+  private callSpin = 0
+
   private revealedViews!: KeyedViews<{ x: number; y: number }, Phaser.GameObjects.Sprite>
   private dugViews!: KeyedViews<{ x: number; y: number }, Phaser.GameObjects.Sprite>
   private digViews!: KeyedViews<PendingDig, { sprite: Phaser.GameObjects.Sprite; timer: Phaser.Time.TimerEvent }>
@@ -243,6 +273,7 @@ export class Overworld extends Phaser.Scene {
   private worldBushes: Map<string, { x: number; y: number }> = new Map()
   private treeShadowSprites: Map<string, Phaser.GameObjects.Sprite> = new Map()
   private activeTreeBodies: Map<string, { obs: { x: number; y: number; w: number; h: number; kind: ObstacleKind }; body: MatterJS.BodyType }> = new Map()
+  private liveBigTrees: Map<EntityId, { gfx: Phaser.GameObjects.Graphics; obs: { x: number; y: number; w: number; h: number; kind: ObstacleKind }; body: MatterJS.BodyType }> = new Map()
   private rockSprites: Map<string, Phaser.GameObjects.Sprite> = new Map()
   private rockContainers: Map<string, Phaser.GameObjects.Container> = new Map()
   private rockCollision: Map<string, { obs: { x: number; y: number; w: number; h: number; kind: ObstacleKind }; body: MatterJS.BodyType }[]> = new Map()
@@ -361,8 +392,12 @@ export class Overworld extends Phaser.Scene {
   }
 
   create() {
+    this.decorCullElapsed = 0
+    this.lastLocalMount = null
+    this.callRing = null
     loadSprites(this)
     clearWildTrees()
+    clearPaths()
     clearRocks()
     this.graveSprites = []
     this.siteDeadTravelers = []
@@ -443,7 +478,7 @@ export class Overworld extends Phaser.Scene {
       {
         const slotIdx = self.selectedInventorySlot
         const stack = self.inventory[slotIdx]
-        if (submitIntent({ kind: 'manacle', x: p.worldX, y: p.worldY })) return
+        if (stack?.type === 'manacles' && submitIntent({ kind: 'manacle', x: p.worldX, y: p.worldY })) return
         if (stack?.type === 'bell') {
           const target = findHonseAt(state.honses, p.worldX, p.worldY)
           if (target && submitIntent({ kind: 'bell-animal', honseId: target.id, slot: slotIdx })) return
@@ -545,7 +580,7 @@ export class Overworld extends Phaser.Scene {
       manacleDY: BANDIT_MANACLE_ICON_DY,
       manacleOutlineColor: COLORS.worldBg,
     })
-    this.decorData.push(...layout.decor)
+    this.addDecor(layout.decor)
     for (const r of layout.rocks) {
       this.spawnRockFormation(r.x, r.y)
     }
@@ -598,8 +633,9 @@ export class Overworld extends Phaser.Scene {
       toStored: IDENTITY_SPACE,
       scaleMult: OVERWORLD_DROP_SCALE_MULT,
       outlineColor: null,
-      onDrop: (x, y, stack) => this.logPlacement(stack.type, x, y),
     })
+    setDropHook((x, y, stack) => this.logPlacement(stack.type, x, y))
+    this.events.once('shutdown', () => setDropHook(null))
     this.syncPosts()
 
     this.syncTroughs()
@@ -765,6 +801,7 @@ export class Overworld extends Phaser.Scene {
     this.honseSprites = new Map()
     this.honseShadows = new Map()
     this.remotePlayers = new RemotePlayerViews(this, null, { scale: PLAYER_SCALE, depthDY: 0, shadow: PLAYER_SHADOW })
+    consumeHurt(LOCAL_PEER_ID, getLocalPlayer().hurtCount)
 
 
     this.honseBells = new HonseBellView(this)
@@ -775,6 +812,10 @@ export class Overworld extends Phaser.Scene {
 
     const spawnWildlife = !state.wildlifeSpawned
     state.wildlifeSpawned = true
+    if (state.bigTrees.size === 0) {
+      const sp = worldSpawn()
+      spawnBigTree(sp.x + 60, sp.y - 40, (state.worldSeed ^ 0x9e3779b1) >>> 0)
+    }
     this.coyotes.rehydrateSprites()
     if (spawnWildlife && sharedState.enemiesEnabled()) {
       this.coyotes.spawn(-24650, 2300)
@@ -876,7 +917,7 @@ export class Overworld extends Phaser.Scene {
     }
 
     const { decor: trailDecor, centerline: trailCenterline } = buildTrail(TRAIL_WAYPOINTS, seedFor(SEED_SALT.trail))
-    this.decorData.push(...trailDecor)
+    this.addDecor(trailDecor)
     this.cullDecor()
 
     if (state.trailSigns.length === 0) {
@@ -958,14 +999,14 @@ export class Overworld extends Phaser.Scene {
     this.syncPosts()
 
     const { decor: prestonDecor, centerline: prestonCenterline } = buildTrail(PRESTON_WAYPOINTS, seedFor(SEED_SALT.preston))
-    this.decorData.push(...prestonDecor)
+    this.addDecor(prestonDecor)
     this.cullDecor()
     const roadCenterline = [...trailCenterline, ...prestonCenterline]
 
     this.stampPathDirt(roadCenterline, 14)
 
     this.paintDirtRect(FORT_RECT.minX, FORT_RECT.minY, FORT_RECT.maxX, FORT_RECT.maxY)
-    this.paintDirtRect(FORT_WEST_DIRT.minX, FORT_WEST_DIRT.minY, FORT_WEST_DIRT.maxX, FORT_WEST_DIRT.maxY)
+    this.paintDirtRect(STOCKYARDS_RECT.minX, STOCKYARDS_RECT.minY, STOCKYARDS_RECT.maxX, STOCKYARDS_RECT.maxY)
     for (const place of Object.values(PLACES)) {
       for (const p of place.paths) this.paintDirtLine({ x: p.x1, y: p.y1 }, { x: p.x2, y: p.y2 }, p.width)
       for (const t of place.tilled ?? []) this.paintDirtRect(t.x1, t.y1, t.x2, t.y2, Terrain.TilledDirt)
@@ -985,7 +1026,7 @@ export class Overworld extends Phaser.Scene {
         const r = JUNCTION_R * (0.8 + jrand() * 0.2)
         const px = Math.floor(PRESTON_JUNCTION_X + Math.cos(a) * r)
         const py = Math.floor(2301 + Math.sin(a) * r)
-        this.decorData.push({ x: px, y: py, type: 'pebbles', scale: 2 })
+        this.addDecor([{ x: px, y: py, type: 'pebbles', scale: 2 }])
       }
       this.cullDecor()
     }
@@ -1079,7 +1120,7 @@ export class Overworld extends Phaser.Scene {
           if (blocked) continue
           if (this.insidePlotFootprint(hx, hy)) continue
           if (pointToPolylineDist(hx, hy, roadCenterline) < 45) continue
-          if (inRect(hx, hy, FORT_EAST_NO_SCATTER) || inRect(hx, hy, FORT_NO_BUILD) || inRect(hx, hy, FORT_WEST_DIRT)) continue
+          if (inRect(hx, hy, FORT_EAST_NO_SCATTER) || inRect(hx, hy, FORT_NO_BUILD) || inRect(hx, hy, STOCKYARDS_RECT)) continue
           placed.push({ x: hx, y: hy })
           this.spawnRockFormation(hx, hy)
           if (hx >= trailMidX && pointToPolylineDist(hx, hy, roadCenterline) <= BANDIT_ROCK_TRAIL_DIST) {
@@ -1123,7 +1164,9 @@ export class Overworld extends Phaser.Scene {
         const pdx = c.x - (wb.minX + wb.width / 2)
         const pdy = c.y - (wb.minY + wb.height / 2)
         if (pdx * pdx + pdy * pdy < 40 * 40) continue
-        if (state.terrainAt(c.x, c.y) !== Terrain.Grass) continue
+        const ground = state.terrainAt(c.x, c.y)
+        if (ground === Terrain.PathDirt || ground === Terrain.TilledDirt || ground === Terrain.Water) continue
+        if (inRect(c.x, c.y, FORT_NO_BUILD) || inRect(c.x, c.y, STOCKYARDS_RECT)) continue
         this.placeTree(c.x, c.y)
       }
     }
@@ -1147,6 +1190,8 @@ export class Overworld extends Phaser.Scene {
         accept: (x, y) => !rockPositions.some(r => (x - r.x) * (x - r.x) + (y - r.y) * (y - r.y) < rockClearSq),
       }, (x, y) => this.placeBush(x, y))
     }
+
+    if (spawnWildlife) this.spawnLonghornHerds()
 
     const onResize = (gameSize: Phaser.Structs.Size) => {
       cam.setViewport(0, 0, gameSize.width, gameSize.height)
@@ -1215,7 +1260,7 @@ export class Overworld extends Phaser.Scene {
       tryChop: (wx, wy) => submitIntent({ kind: 'chop', x: wx, y: wy }),
       tryMine: (wx, wy) => submitIntent({ kind: 'mine', x: wx, y: wy }),
       tryDig: (wx, wy) => submitIntent({ kind: 'dig', x: wx, y: wy }),
-      tryAxeEnemy: (wx, wy) => submitIntent({ kind: 'melee', x: wx, y: wy }),
+      tryAxeEnemy: (wx, wy) => meleeTargetAt(getLocalPlayer(), wx, wy) && submitIntent({ kind: 'melee', x: wx, y: wy }),
       tryPlaceCrate: (wx, wy) => submitIntent({ kind: 'place-crate', x: wx, y: wy }),
       tryPlaceDecor: (wx, wy) => submitIntent({ kind: 'place-decor', x: wx, y: wy }),
       tryOpenCrate: (id) => ow.tryOpenCrate(id),
@@ -1264,6 +1309,9 @@ export class Overworld extends Phaser.Scene {
       this.malletMode = MALLET_MODES[(this.malletModeIndex() + 1) % MALLET_MODES.length].terrain
       console.log(`[mallet] mode -> ${malletModeName(this.malletMode)}`)
     })
+
+    kb.on(`keydown-${CALL_KEY}`, (e: KeyboardEvent) => { if (!e.repeat) this.startCall() })
+    kb.on(`keyup-${CALL_KEY}`, () => this.endCall())
 
     kb.on(`keydown-${MALLET_WIDTH_KEY}`, () => {
       const self = getLocalPlayer()
@@ -1336,6 +1384,10 @@ export class Overworld extends Phaser.Scene {
   private exitForceDir: 'south' | 'left' | 'right' | null = null
 
   private doorCheckBlocked = false
+
+  rebakeTerrain() {
+    this.chunkTerrain.markAllDirty()
+  }
 
   private plotView(id: EntityId): PlotView {
     const view = this.plotViews.get(id)
@@ -1871,6 +1923,7 @@ export class Overworld extends Phaser.Scene {
   }
 
   private syncTreeChops() {
+    syncFelledWildTrees()
     this.plantedKeys.clear()
     for (const t of state.plantedTrees) {
       const key = `${t.x},${t.y}`
@@ -2062,6 +2115,7 @@ export class Overworld extends Phaser.Scene {
   }
 
   damagePlayer(peerId: PeerId, amount: number): boolean {
+    if (devFlags.godMode && peerId === LOCAL_PEER_ID) return false
     const p = getPlayer(peerId)
     if (!p || p.health === 0) return false
     if (state.gameTime < p.invulnerableUntil) return false
@@ -2071,7 +2125,7 @@ export class Overworld extends Phaser.Scene {
       return true
     }
     p.invulnerableUntil = state.gameTime + PLAYER_IFRAME_MS
-    if (peerId === LOCAL_PEER_ID) this.playHurtBlink()
+    p.hurtCount++
     return true
   }
 
@@ -2150,33 +2204,26 @@ export class Overworld extends Phaser.Scene {
     }
   }
 
-  private playHurtBlink() {
-    const p = this.player
-    p.setTexture('player_hurt')
-    p.setVisible(false)
-    const event = this.time.addEvent({
-      delay: 100,
-      repeat: 9,
-      callback: () => {
-        if (event.repeatCount === 0) {
-          p.setVisible(true)
-          p.setTexture(playerTexture(getLocalPlayer()))
-        } else {
-          p.setVisible(!p.visible)
-        }
-      },
-    })
-  }
-
   private playerInSafeZone(): boolean {
     return inSafeZone(this.player.x, this.player.y)
   }
 
   private collidesAt(px: number, py: number, ignoreHonseId?: EntityId, checkBuildings = ignoreHonseId !== undefined, ignoreAllHonses = false): boolean {
     const half = PLAYER_HALF
-    for (const o of this.obstacles) {
-      if (!checkBuildings && o.kind === 'building') continue
-      if (aabbOverlap(px, py, half, o.x, o.y, o.w, o.h)) return true
+    this.ensureObstacleGrid()
+    const c0 = Math.floor((px - half) / OBSTACLE_GRID_CELL)
+    const c1 = Math.floor((px + half) / OBSTACLE_GRID_CELL)
+    const r0 = Math.floor((py - half) / OBSTACLE_GRID_CELL)
+    const r1 = Math.floor((py + half) / OBSTACLE_GRID_CELL)
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const cell = this.obstacleGrid.get(`${c},${r}`)
+        if (!cell) continue
+        for (const o of cell) {
+          if (!checkBuildings && o.kind === 'building') continue
+          if (aabbOverlap(px, py, half, o.x, o.y, o.w, o.h)) return true
+        }
+      }
     }
     if (!ignoreAllHonses) {
       for (const h of state.honses.values()) {
@@ -2186,6 +2233,99 @@ export class Overworld extends Phaser.Scene {
       }
     }
     return false
+  }
+
+  private driveBodyOnSlope(h: Honse, mb: MatterJS.BodyType, groundVx: number, groundVy: number) {
+    const next = slopeStep(h, groundVx, groundVy)
+    const screenVx = next.x - h.x
+    const screenVy = next.y - h.y
+    this.matter.body.setVelocity(mb, { x: screenVx, y: screenVy })
+    this.bodyLifts.set(h.id, { x: h.x, y: h.y, groundY: h.y + h.lift, groundVy, screenVx, screenVy })
+  }
+
+  private settleBodyLift(h: Honse) {
+    const drive = this.bodyLifts.get(h.id)
+    if (!drive) return
+    this.bodyLifts.delete(h.id)
+    const steps = Math.abs(drive.screenVx) > BODY_LIFT_EPSILON ? (h.x - drive.x) / drive.screenVx
+      : Math.abs(drive.screenVy) > BODY_LIFT_EPSILON ? (h.y - drive.y) / drive.screenVy
+      : 0
+    const groundY = drive.groundY + Math.max(0, steps) * drive.groundVy
+    h.lift = groundLiftAt(h.x, groundY)
+  }
+
+  private startCall() {
+    const self = getLocalPlayer()
+    if (self.inventory[self.selectedInventorySlot]?.type === 'mallet') return
+    if (self.interior || !this.cameras.main.visible) return
+    if (cattleNear(state.honses, this.player.x, this.player.y, CALL_PROMPT_RADIUS).length === 0) return
+    this.callRing?.destroy()
+    this.callRing = this.add.graphics().setDepth(DECOR_DEPTH + 1)
+    this.callHeldMs = 0
+    this.callPulseMs = CALL_PULSE_MS
+    this.callSpin = 0
+  }
+
+  private endCall() {
+    this.callRing?.destroy()
+    this.callRing = null
+  }
+
+  private updateCall(dt: number) {
+    const ring = this.callRing
+    if (!ring) return
+    const self = getLocalPlayer()
+    if (self.interior || self.inventory[self.selectedInventorySlot]?.type === 'mallet') { this.endCall(); return }
+    this.callHeldMs += dt
+    if (this.callHeldMs >= CALL_HOLD_MAX_MS) { this.endCall(); return }
+    const life = this.callHeldMs / CALL_HOLD_MAX_MS
+    this.callSpin += CALL_RING_SPIN * Math.sin(Math.PI * life) * dt / 1000
+    const grow = Math.min(1, this.callHeldMs / CALL_RING_GROW_MS)
+    const eased = 0.5 - 0.5 * Math.cos(Math.PI * grow)
+    const radius = CALL_RING_START + (CALL_RADIUS - CALL_RING_START) * eased
+    this.callPulseMs += dt
+    if (this.callPulseMs >= CALL_PULSE_MS) {
+      this.callPulseMs = 0
+      submitIntent({ kind: 'call-cattle', radius })
+    }
+    const cx = this.player.x
+    const cy = this.player.y + PLAYER_SHADOW.dy
+    const dashArc = (Math.PI * 2 / CALL_RING_DASHES) * CALL_RING_DASH_FILL
+    ring.clear()
+    ring.lineStyle(CALL_RING_WIDTH, PLAYER_SHIRT_COLORS[self.colorIndex], 1)
+    for (let i = 0; i < CALL_RING_DASHES; i++) {
+      const a = this.callSpin + (i / CALL_RING_DASHES) * Math.PI * 2
+      ring.beginPath()
+      for (let k = 0; k <= CALL_RING_DASH_POINTS; k++) {
+        const t = a + dashArc * (k / CALL_RING_DASH_POINTS)
+        const px = cx + Math.cos(t) * radius
+        const py = cy + Math.sin(t) * radius * CALL_OVAL_RATIO
+        if (k === 0) ring.moveTo(px, py)
+        else ring.lineTo(px, py)
+      }
+      ring.strokePath()
+    }
+  }
+
+  private ensureObstacleGrid() {
+    const frame = this.game.loop.frame
+    if (this.obstacleGridFrame === frame) return
+    this.obstacleGridFrame = frame
+    this.obstacleGrid.clear()
+    for (const o of this.obstacles) {
+      const c0 = Math.floor(o.x / OBSTACLE_GRID_CELL)
+      const c1 = Math.floor((o.x + o.w) / OBSTACLE_GRID_CELL)
+      const r0 = Math.floor(o.y / OBSTACLE_GRID_CELL)
+      const r1 = Math.floor((o.y + o.h) / OBSTACLE_GRID_CELL)
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const key = `${c},${r}`
+          const cell = this.obstacleGrid.get(key)
+          if (cell) cell.push(o)
+          else this.obstacleGrid.set(key, [o])
+        }
+      }
+    }
   }
 
   spawnRockFormation(x: number, y: number) {
@@ -2431,6 +2571,11 @@ export class Overworld extends Phaser.Scene {
     this.addBlocker(obs)
   }
 
+  private addDecor(items: readonly DecorItem[]) {
+    this.decorData.push(...items)
+    registerPathPoints(items.filter(d => d.path))
+  }
+
   private stampPathDirt(centerline: { x: number; y: number }[], halfWidth: number) {
     const T = TERRAIN_TILE
     const stampDisc = (px: number, py: number) => {
@@ -2626,7 +2771,7 @@ export class Overworld extends Phaser.Scene {
         drift *= 0.995
         const spread = (rng() - 0.5) * template.path.width
         const px = site.x - 5 + drift + spread
-        this.decorData.push({ x: Math.floor(px), y: Math.floor(py), type: 'pebbles', scale: 2 })
+        this.addDecor([{ x: Math.floor(px), y: Math.floor(py), type: 'pebbles', scale: 2, path: true }])
         pathLine.push({ x: site.x - 5 + drift, y: py })
       }
       pendingPathLine = pathLine
@@ -2755,7 +2900,7 @@ export class Overworld extends Phaser.Scene {
   }
 
   private populateStrip(strip: GenRect) {
-    this.decorData.push(...generateRegionDecor(strip, positionSeed(SEED_SALT.regionDecor, strip.x, strip.y), ['pebbles', 'grass', 'cow_skull']))
+    this.addDecor(generateRegionDecor(strip, positionSeed(SEED_SALT.regionDecor, strip.x, strip.y), ['pebbles', 'grass', 'cow_skull']))
     addBuried(generateRegionBuried(strip, positionSeed(SEED_SALT.regionBuried, strip.x, strip.y)))
   }
 
@@ -2788,7 +2933,7 @@ export class Overworld extends Phaser.Scene {
       const sprite = this.activeDecor.get(i)
       if (inView && !sprite) {
         if (state.terrainAt(d.x, d.y) !== Terrain.Salt) continue
-        this.activeDecor.set(i, this.add.sprite(d.x, d.y, d.type).setScale(d.scale).setDepth(DECOR_DEPTH))
+        this.activeDecor.set(i, this.add.sprite(d.x, d.y - groundLiftAt(d.x, d.y), d.type).setScale(d.scale).setDepth(DECOR_DEPTH))
       } else if (!inView && sprite) {
         sprite.destroy()
         this.activeDecor.delete(i)
@@ -2853,6 +2998,51 @@ export class Overworld extends Phaser.Scene {
     this.cullTrees()
     this.cullBushes()
     this.cullRocks()
+    this.cullBigTrees()
+  }
+
+  private cullBigTrees() {
+    const view = this.cameras.main.worldView
+    const cm = TREE_CULL_MARGIN
+    const dm = TREE_CULL_DESTROY_MARGIN
+    for (const tree of allBigTrees(null)) {
+      const live = this.liveBigTrees.has(tree.id)
+      const inCreate = tree.x >= view.x - cm && tree.x <= view.right + cm && tree.y >= view.y - cm && tree.y <= view.bottom + cm
+      if (inCreate && !live) {
+        this.instantiateBigTree(tree)
+      } else if (live) {
+        const inKeep = tree.x >= view.x - dm && tree.x <= view.right + dm && tree.y >= view.y - dm && tree.y <= view.bottom + dm
+        if (!inKeep) this.deinstantiateBigTree(tree.id)
+      }
+    }
+  }
+
+  private instantiateBigTree(tree: BigTree) {
+    const gfx = this.add.graphics()
+    gfx.setPosition(tree.x, tree.y).setDepth(tree.y + 8)
+    drawBigTreeInto(gfx, tree.seed)
+    console.log('[bigTree] instantiate', tree.id, 'at', tree.x, tree.y)
+    const p = BIG_TREE_PARAMS
+    const obs = {
+      x: tree.x - p.trunkFootprintW / 2,
+      y: tree.y - p.trunkFootprintH / 2,
+      w: p.trunkFootprintW,
+      h: p.trunkFootprintH,
+      kind: 'tree' as ObstacleKind,
+    }
+    this.obstacles.push(obs)
+    const body = this.addBlocker(obs)
+    this.liveBigTrees.set(tree.id, { gfx, obs, body })
+  }
+
+  private deinstantiateBigTree(id: EntityId) {
+    const entry = this.liveBigTrees.get(id)
+    if (!entry) return
+    entry.gfx.destroy()
+    const oi = this.obstacles.indexOf(entry.obs)
+    if (oi !== -1) this.obstacles.splice(oi, 1)
+    this.matter.world.remove(entry.body)
+    this.liveBigTrees.delete(id)
   }
 
   private cullTrees() {
@@ -2893,7 +3083,48 @@ export class Overworld extends Phaser.Scene {
     for (const o of this.obstacles) {
       if (boxOverlap(fx, fy, t.bodyW, t.bodyH, o.x, o.y, o.w, o.h)) return true
     }
+    for (const tree of allTrees()) {
+      const o = this.makeTreeTrunkObstacle(tree.x, tree.y)
+      if (boxOverlap(fx, fy, t.bodyW, t.bodyH, o.x, o.y, o.w, o.h)) return true
+    }
+    const rockSq = HONSE_SPAWN_ROCK_CLEARANCE * HONSE_SPAWN_ROCK_CLEARANCE
+    for (const r of allRockTiles()) {
+      if ((r.x - x) * (r.x - x) + (r.y - y) * (r.y - y) < rockSq) return true
+    }
+    for (const h of state.honses.values()) {
+      const ht = HONSE_TUNING[h.species]
+      if (boxOverlap(fx, fy, t.bodyW, t.bodyH, h.x - ht.bodyW / 2, h.y - ht.bodyH / 2 + ht.bodyYOffset, ht.bodyW, ht.bodyH)) return true
+    }
     return false
+  }
+
+  private spawnLonghornHerds() {
+    const rng = makeRng(seedFor(SEED_SALT.longhornSpawn))
+    const wb = state.worldBounds
+    const zones = flatZones()
+    const m = LONGHORN_EDGE_MARGIN
+    const trailXs = TRAIL_WAYPOINTS.map(p => p.x)
+    const trailMinX = Math.min(...trailXs)
+    const trailMaxX = Math.max(...trailXs)
+    const inBounds = (x: number, y: number) => x >= wb.minX + m && x <= wb.minX + wb.width - m && y >= wb.minY + m && y <= wb.minY + wb.height - m
+    for (let herd = 0; herd < LONGHORN_HERD_COUNT; herd++) {
+      const side = herd % 2 === 0 ? -1 : 1
+      let spot: { x: number; y: number } | null = null
+      for (let attempt = 0; attempt < LONGHORN_PLACE_ATTEMPTS && !spot; attempt++) {
+        const x = trailMinX + rng() * (trailMaxX - trailMinX)
+        const offset = LONGHORN_TRAIL_OFFSET_MIN + rng() * (LONGHORN_TRAIL_OFFSET_MAX - LONGHORN_TRAIL_OFFSET_MIN)
+        const y = trailYAtX(TRAIL_WAYPOINTS, x) + side * offset
+        if (inBounds(x, y) && zones.every(z => distanceOutside(x, y, z) >= LONGHORN_ZONE_CLEARANCE)) spot = { x, y }
+      }
+      if (!spot) continue
+      const herdId = state.nextHerdId++
+      const size = LONGHORN_HERD_MIN + Math.floor(rng() * (LONGHORN_HERD_MAX - LONGHORN_HERD_MIN + 1))
+      for (let i = 0; i < size; i++) {
+        const angle = rng() * Math.PI * 2
+        const radius = rng() * LONGHORN_HERD_SPREAD
+        this.spawnHonse(spot.x + Math.cos(angle) * radius, spot.y + Math.sin(angle) * radius, false, false, 'longhorn', herdId, i === 0, rng)
+      }
+    }
   }
 
   private findFreeHonseSpot(x: number, y: number, species: HonseSpecies = 'honse'): { x: number; y: number } {
@@ -2912,14 +3143,14 @@ export class Overworld extends Phaser.Scene {
     return { x, y }
   }
 
-  spawnHonse(x: number, y: number, tame = false, exact = false, species: HonseSpecies = 'honse', herdId?: number, isLead?: boolean) {
+  spawnHonse(x: number, y: number, tame = false, exact = false, species: HonseSpecies = 'honse', herdId?: number, isLead?: boolean, rng: () => number = worldRoll) {
     if (!exact) {
       const spot = this.findFreeHonseSpot(x, y, species)
       x = spot.x; y = spot.y
     }
     const resolvedHerdId = herdId ?? state.nextHerdId++
     const resolvedIsLead = isLead ?? (herdId === undefined)
-    const honse = createHonse(sharedState.allocateId(), x, y, worldRoll, state.gameTime, species, resolvedHerdId, resolvedIsLead)
+    const honse = createHonse(sharedState.allocateId(), x, y, rng, state.gameTime, species, resolvedHerdId, resolvedIsLead)
     honse.tame = tame
     state.honses.set(honse.id, honse)
     this.createHonseView(honse)
@@ -2933,7 +3164,7 @@ export class Overworld extends Phaser.Scene {
     const spr = this.add.sprite(h.x, h.y, h.sprite).setScale(2).setDepth(h.y - 8)
     if (h.tinted) spr.setTint(h.tint)
     this.honseSprites.set(h.id, spr)
-    this.honseShadows.set(h.id, this.add.sprite(h.x, h.y + 12, 'blob_shadow').setOrigin(0.5, 0).setScale(2).setDepth(h.y - 9).setAlpha(0.22))
+    this.honseShadows.set(h.id, this.add.sprite(h.x, h.y + HONSE_FEET_DY, 'blob_shadow').setOrigin(0.5, 0).setScale(2).setDepth(h.y - 9).setAlpha(0.22))
     const t = HONSE_TUNING[h.species]
     this.honseBodies.set(h.id, this.matter.add.rectangle(h.x, h.y + t.bodyYOffset, t.bodyW, t.bodyH, { inertia: Infinity, frictionAir: 0.05, restitution: 0.6, collisionFilter: { category: CAT_HONSE, mask: 0xFFFFFFFF, group: 0 } } as any))
   }
@@ -3539,9 +3770,12 @@ export class Overworld extends Phaser.Scene {
   }
 
   update(_t: number, dt: number) {
+    this.updateCall(dt)
     const self = getLocalPlayer()
     self.playerX = this.player.x
     self.playerY = this.player.y
+
+    if (!self.interior && consumeHurt(LOCAL_PEER_ID, self.hurtCount)) playHurtBlink(this, this.player, () => playerTexture(self))
 
     const simulating = isSimulating()
     this.tryHoldSwing()
@@ -3692,20 +3926,20 @@ export class Overworld extends Phaser.Scene {
           h.y = mb.position.y - yOff
         } else {
           if (mb.isSleeping) { mb.isSleeping = false; (mb as any).sleepCounter = 0 }
-          this.matter.body.setVelocity(mb, { x: h.x - mb.position.x, y: (h.y + yOff) - mb.position.y })
+          chaseVelocity(this, mb, h.x, h.y + yOff, dt)
         }
       } else if (mb) {
         const knocked = h.dying || state.gameTime < h.knockbackUntil
         const isFollower = leaderMap?.has(h.id) ?? false
         if (isFollower && !knocked) {
           if (mb.isSleeping) { mb.isSleeping = false; (mb as any).sleepCounter = 0 }
-          this.matter.body.setVelocity(mb, { x: h.vx / 60, y: h.vy / 60 })
+          this.driveBodyOnSlope(h, mb, h.vx / 60, h.vy / 60)
           h.x = mb.position.x
           h.y = mb.position.y - yOff
         } else {
           if (h.id !== getLocalPlayer().mounted && !knocked) {
             if (mb.isSleeping) { mb.isSleeping = false; (mb as any).sleepCounter = 0 }
-            this.matter.body.setVelocity(mb, { x: h.x - mb.position.x, y: (h.y + yOff) - mb.position.y })
+            chaseVelocity(this, mb, h.x, h.y + yOff, dt)
           }
           h.x = mb.position.x
           h.y = mb.position.y - yOff
@@ -3724,12 +3958,13 @@ export class Overworld extends Phaser.Scene {
           if (mb) this.matter.body.setPosition(mb, { x: h.x, y: h.y + 3 }, false)
         }
       }
+      this.settleBodyLift(h)
       s.x = h.x
       s.y = h.y
       s.setDepth(h.y - 8)
       s.setFlipX(h.facingRight)
       const sh = this.honseShadows.get(h.id)
-      if (sh) { sh.x = h.x; sh.y = h.y + 12; sh.setDepth(h.y - 9) }
+      if (sh) { sh.x = h.x; sh.y = h.y + HONSE_FEET_DY; sh.setDepth(h.y - 9) }
       const rider = this.honseBanditSprites.get(h.id)
       if (rider) {
         rider.bandit.setPosition(h.x, h.y + MOUNT_SADDLE_Y).setDepth(h.y - 7)
@@ -3773,7 +4008,7 @@ export class Overworld extends Phaser.Scene {
     }
     this.honseBells.sync(state.honses)
 
-    this.crates.update()
+    this.crates.update(dt)
     this.placedDecor.sync()
     this.syncGraves()
     this.gates.update()
@@ -3865,6 +4100,7 @@ export class Overworld extends Phaser.Scene {
         : getLocalPlayer().inventory[getLocalPlayer().selectedInventorySlot]?.type === 'quirt'
         ? HORSE_GEAR_SPEEDS[this.horseGear] * mountedHonse.speedMul
         : (MOUNTED_SPEED_MIN + (MOUNTED_SPEED_MAX - MOUNTED_SPEED_MIN) * rampFrac) * mountedHonse.speedMul
+      const pathSpeed = speed * pathSpeedMultiplier(mountedHonse.x, mountedHonse.y + HONSE_FEET_DY + mountedHonse.lift)
 
       const tethers = honseTetherAnchors(mountedHonse.id)
       if (isRopeAttached(LOCAL_PEER_ID, null)) {
@@ -3895,8 +4131,8 @@ export class Overworld extends Phaser.Scene {
       const mb = this.honseBodies.get(mountedHonse.id)
       if (mb) {
         if (mb.isSleeping) { mb.isSleeping = false; (mb as any).sleepCounter = 0 }
-        let vx = (dx * speed) / 60
-        let vy = (dy * speed) / 60
+        let vx = (dx * pathSpeed) / 60
+        let vy = (dy * pathSpeed) / 60
         const cp = (this.time.now - this.honseRopeContactAt <= 120) ? this.honseRopeContactPoint : null
         if (cp) {
           let ix = cp.x - mb.position.x
@@ -3925,7 +4161,7 @@ export class Overworld extends Phaser.Scene {
             }
           }
         }
-        this.matter.body.setVelocity(mb, { x: vx, y: vy })
+        this.driveBodyOnSlope(mountedHonse, mb, vx, vy)
       }
 
       for (const tether of tethers) {
@@ -3948,6 +4184,7 @@ export class Overworld extends Phaser.Scene {
       else if (dx < -0.001) mountedHonse.facingRight = false
       this.player.x = mountedHonse.x
       this.player.y = mountedHonse.y + MOUNT_SADDLE_Y
+      getLocalPlayer().lift = mountedHonse.lift
       this.player.setDepth(mountedHonse.y - 7)
       this.playerShadow.setVisible(false)
     } else if (overworldVisible && !this.inPopup && getLocalPlayer().health > 0) {
@@ -3970,26 +4207,31 @@ export class Overworld extends Phaser.Scene {
       dy = leash.dy
       self.moveDirX = dx
       self.moveDirY = dy
+      const feetY = this.player.y + PLAYER_SHADOW.dy + self.lift
+      const slopeMul = slopeSpeedMultiplier(this.player.x, feetY, dx, dy) * pathSpeedMultiplier(this.player.x, feetY)
       const minX = state.worldBounds.minX + 8
       const maxX = state.worldBounds.minX + state.worldBounds.width - 8
       const minY = state.worldBounds.minY + 8
       const maxY = state.worldBounds.minY + state.worldBounds.height - 8
-      const totalX = dx * step + (knockedBack ? self.knockbackVx * dt / 1000 : 0)
-      const totalY = dy * step + (knockedBack ? self.knockbackVy * dt / 1000 : 0)
+      const totalX = dx * step * slopeMul + (knockedBack ? self.knockbackVx * dt / 1000 : 0)
+      const totalY = dy * step * slopeMul + (knockedBack ? self.knockbackVy * dt / 1000 : 0)
       const slice = PLAYER_HALF
       const dist = Math.sqrt(totalX * totalX + totalY * totalY)
       const subSteps = Math.max(1, Math.ceil(dist / slice))
       const incX = totalX / subSteps
       const incY = totalY / subSteps
+      const stepOnSlope = (sx: number, sy: number) => {
+        const p = slopeStep({ x: this.player.x, y: this.player.y + PLAYER_SHADOW.dy, lift: self.lift }, sx, sy)
+        const nx = Phaser.Math.Clamp(p.x, minX, maxX)
+        const ny = Phaser.Math.Clamp(p.y - PLAYER_SHADOW.dy, minY, maxY)
+        if (collidesAt(nx, ny)) return
+        this.player.x = nx
+        this.player.y = ny
+        self.lift = p.lift
+      }
       for (let s = 0; s < subSteps; s++) {
-        if (incX !== 0) {
-          const nx = Phaser.Math.Clamp(this.player.x + incX, minX, maxX)
-          if (!collidesAt(nx, this.player.y)) this.player.x = nx
-        }
-        if (incY !== 0) {
-          const ny = Phaser.Math.Clamp(this.player.y + incY, minY, maxY)
-          if (!collidesAt(this.player.x, ny)) this.player.y = ny
-        }
+        if (incX !== 0) stepOnSlope(incX, 0)
+        if (incY !== 0) stepOnSlope(0, incY)
       }
       if (isRopeAttached(LOCAL_PEER_ID, null)) {
         const anchor = leashAnchor(LOCAL_PEER_ID, null)
@@ -4013,16 +4255,16 @@ export class Overworld extends Phaser.Scene {
     this.carriedView.sync(this.player.x, this.player.y, this.player.depth)
     if (simulating) this.pushCratesForPlayers(dt)
 
-    const now = state.gameTime
     const px = this.player.x
     const py = this.player.y
 
     this.chunkTerrain.bakeVisible()
 
-    if (now - this.lastDecorCullAt >= DECOR_CULL_INTERVAL_MS) {
+    this.decorCullElapsed += dt
+    if (this.decorCullElapsed >= DECOR_CULL_INTERVAL_MS) {
       this.cullWorld()
       this.chunkTerrain.freeFar()
-      this.lastDecorCullAt = now
+      this.decorCullElapsed = 0
     }
 
     if (overworldVisible && this.interactMenuTarget) {

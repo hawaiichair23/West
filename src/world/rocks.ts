@@ -39,6 +39,10 @@ const tiles: Map<string, RockTile> = new Map()
 
 const keyOf = (x: number, y: number): string => `${x},${y}`
 
+export function* allRockTiles(): Generator<RockTile> {
+  yield* tiles.values()
+}
+
 export function clearRocks(): void {
   formations.clear()
   tiles.clear()

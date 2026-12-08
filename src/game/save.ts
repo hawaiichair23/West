@@ -13,10 +13,13 @@ const RUNTIME_ONLY_KEYS = new Set<string>([
   'pausedSlotId',
   'currentSlotId',
   'npcs',
-  'mounted',
   'worldSettings',
   'isBot',
   'botSteerSide',
+  'botSlideDirX',
+  'botSlideDirY',
+  'botSlideUntil',
+
   'sustainedAction',
   'dialogueStarts',
 ])
@@ -54,16 +57,23 @@ export function createWorld(opts: {
   worldSeed: number
   settings: WorldSettings
 }): WorldSlot {
+  const worlds = listWorlds()
+  const existing = new Set(worlds.map(w => w.name))
+  let name = opts.name
+  let n = 2
+  while (existing.has(name)) {
+    name = `${opts.name} ${n}`
+    n++
+  }
   const slot: WorldSlot = {
     id: crypto.randomUUID(),
-    name: opts.name,
+    name,
     seedText: opts.seedText,
     worldSeed: opts.worldSeed,
     settings: opts.settings,
     createdAt: Date.now(),
     lastPlayedAt: Date.now(),
   }
-  const worlds = listWorlds()
   worlds.unshift(slot)
   writeIndex(worlds)
   return slot
@@ -152,6 +162,9 @@ export function loadWorld(slotId: string): { slot: WorldSlot; hadSnapshot: boole
             getOfflinePlayers().set(id, p)
           }
         }
+      }
+      for (const p of [...getPlayers().values(), ...getOfflinePlayers().values()]) {
+        if (p.mounted !== null && !state.honses.has(p.mounted)) p.mounted = null
       }
       hadSnapshot = true
     } catch (e) {

@@ -3,6 +3,7 @@ import { getPlayers, LOCAL_PEER_ID, playerTexture, type PeerId, type PlayerState
 import { playerMotion, type Space } from '../game/net/remoteMotion'
 import { outlineIcon } from '../ui/iconOutline'
 import { KeyedViews } from './keyedViews'
+import { consumeHurt, playHurtBlink } from './hurtBlink'
 
 export interface RemoteShadowStyle {
   texture: string
@@ -23,6 +24,7 @@ export interface RemotePlayerStyle {
 interface RemotePlayerView {
   body: Phaser.GameObjects.Sprite
   shadow: Phaser.GameObjects.Sprite | null
+  blink: Phaser.Time.TimerEvent | null
 }
 
 type Entry = [PeerId, PlayerState]
@@ -40,11 +42,12 @@ export class RemotePlayerViews {
     this.views = new KeyedViews<Entry, RemotePlayerView>(
       ([peerId]) => peerId,
       (entry) => {
-        const view = this.create(entry[1])
+        const view = this.create(entry)
         this.place(view, entry)
         return view
       },
       (view) => {
+        view.blink?.remove(false)
         view.body.destroy()
         view.shadow?.destroy()
       },
@@ -71,20 +74,25 @@ export class RemotePlayerViews {
     return p.interior?.key === this.space
   }
 
-  private create(p: PlayerState): RemotePlayerView {
+  private create([peerId, p]: Entry): RemotePlayerView {
+    consumeHurt(peerId, p.hurtCount)
     const body = this.scene.add.sprite(0, 0, playerTexture(p)).setScale(this.style.scale)
     if (this.style.outlineColor !== undefined) outlineIcon(body, this.style.outlineColor)
     const s = this.style.shadow
     const shadow = s ? this.scene.add.sprite(0, 0, s.texture).setScale(s.scale).setAlpha(s.alpha) : null
-    return { body, shadow }
+    return { body, shadow, blink: null }
   }
 
   private place(view: RemotePlayerView, [peerId, p]: Entry) {
     const fallbackX = p.interior ? p.interior.x : p.playerX
     const fallbackY = p.interior ? p.interior.y : p.playerY
     const pos = playerMotion.sample(peerId, this.space, fallbackX, fallbackY)
+    if (consumeHurt(peerId, p.hurtCount)) {
+      view.blink?.remove(false)
+      view.blink = playHurtBlink(this.scene, view.body, () => playerTexture(p), () => { view.blink = null })
+    }
     const texture = playerTexture(p)
-    if (view.body.texture.key !== texture) view.body.setTexture(texture)
+    if (!view.blink && view.body.texture.key !== texture) view.body.setTexture(texture)
     view.body.setPosition(pos.x, pos.y).setDepth(pos.y + this.style.depthDY)
     const s = this.style.shadow
     if (view.shadow && s) view.shadow.setPosition(pos.x + s.dx, pos.y + s.dy).setDepth(pos.y + s.depthDY)

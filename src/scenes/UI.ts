@@ -22,6 +22,7 @@ import { PING_BAR_COUNT, pingTextureKey } from '../sprites/data'
 import { formatGameTime } from '../game/worldSim'
 import { isPostSpecies } from '../world/fences'
 import { MALLET_CYCLE_KEY, MALLET_WIDTH_KEY, nextRiverWidth, malletModeName } from '../world/mallet'
+import { CALL_KEY, CALL_PROMPT_RADIUS, cattleNear } from '../world/honse'
 import type { Overworld } from './Overworld'
 
 
@@ -167,6 +168,9 @@ private menuPlotId: EntityId | null = null
   private malletCycleHint: Phaser.GameObjects.Container | null = null
   private malletModeHint: Phaser.GameObjects.Container | null = null
   private riverWidthHint: Phaser.GameObjects.Container | null = null
+  private callHint: Phaser.GameObjects.Container | null = null
+  private hintBaseY = 0
+  private hintRowH = 0
   private postModeHintText: Phaser.GameObjects.BitmapText | null = null
   private postModeHintShadow: Phaser.GameObjects.BitmapText | null = null
 
@@ -788,12 +792,30 @@ this.registry.events.emit('buy-building', this.menuPlotId, type)
     this.malletModeHint.setPosition(LEFT_PAD, baseY - ROW_H * 3).setVisible(false)
     this.riverWidthHint = this.makeHintLine('').setDepth(DEPTH)
     this.riverWidthHint.setPosition(LEFT_PAD, baseY - ROW_H * 4).setVisible(false)
+    this.callHint = this.makeHintLine(`${CALL_KEY} - Call`).setDepth(DEPTH)
+    this.callHint.setPosition(LEFT_PAD, baseY - ROW_H).setVisible(false)
+    this.hintBaseY = baseY
+    this.hintRowH = ROW_H
   }
 
   private setHintText(hint: Phaser.GameObjects.Container, label: string) {
     for (const t of hint.list as Phaser.GameObjects.BitmapText[]) {
       if (t.text !== label) t.setText(label)
     }
+  }
+
+  private syncCallHint() {
+    if (!this.callHint) return
+    const self = getLocalPlayer()
+    const show = !self.interior
+      && self.inventory[self.selectedInventorySlot]?.type !== 'mallet'
+      && cattleNear(state.honses, self.playerX, self.playerY, CALL_PROMPT_RADIUS).length > 0
+    this.callHint.setVisible(show)
+    if (!show) return
+    const taken = [this.reloadHint, this.postModeHint].filter(h => h?.visible).map(h => h!.y)
+    let row = 1
+    while (taken.includes(this.hintBaseY - this.hintRowH * row)) row++
+    this.callHint.setY(this.hintBaseY - this.hintRowH * row)
   }
 
   private syncMalletHints() {
@@ -926,6 +948,7 @@ this.registry.events.emit('buy-building', this.menuPlotId, type)
     this.dialogueBox.update(delta)
     if (this.reloadHint) this.reloadHint.setVisible(this.hasGunInInventory())
     this.syncMalletHints()
+    this.syncCallHint()
     this.syncPlayerList()
     if (this.postModeHint && this.postModeHintText && this.postModeHintShadow) {
       const self = getLocalPlayer()

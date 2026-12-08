@@ -2,10 +2,14 @@ const DEV_FLAGS_STORAGE_KEY = 'west:devFlags'
 
 export interface DevFlags {
   storyEncounters: boolean
+  elevationGrid: boolean
+  godMode: boolean
 }
 
 const DEFAULT_DEV_FLAGS: DevFlags = {
   storyEncounters: true,
+  elevationGrid: true,
+  godMode: false,
 }
 
 function loadDevFlags(): DevFlags {

@@ -6,6 +6,7 @@ import type { Coyote } from '../world/coyote'
 import type { Bandit } from '../world/bandit'
 import type { Bullet } from './combat'
 import type { RopeState } from '../world/ropes'
+import type { BigTree } from '../world/bigTree'
 import type { TroughKind } from '../world/troughs'
 import { TROUGH_PER_TILE_CAP, TROUGH_FILL_LEVELS } from '../world/troughs'
 import { PLACES } from '../world/places'
@@ -203,6 +204,7 @@ export class SharedState {
   pendingDigs: PendingDig[] = []
   bullets: Bullet[] = []
   ropes: Map<EntityId, RopeState> = new Map()
+  bigTrees: Map<EntityId, BigTree> = new Map()
   tileChanges: { x: number; y: number }[] = []
   terrainDirty: Set<number> = new Set()
   woodDirty: Set<number> = new Set()

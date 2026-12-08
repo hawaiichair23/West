@@ -54,6 +54,7 @@ export class PlayerState {
   lastGunSlot = -1
   pendingReloadAmount = 0
   invulnerableUntil = 0
+  hurtCount = 0
   knockbackVx = 0
   knockbackVy = 0
   knockbackUntil = 0
@@ -77,6 +78,11 @@ export class PlayerState {
 
   isBot = false
   botSteerSide: 1 | -1 = 1
+  lift = 0
+  botSlideDirX = 0
+  botSlideDirY = 0
+  botSlideUntil = 0
+
   sustainedAction: { kind: 'mine' | 'chop'; x: number; y: number } | null = null
 
   unlockedBuildings: Set<BuiltType> = new Set<BuiltType>(['mill', 'well', 'workshop'])

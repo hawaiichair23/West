@@ -32,13 +32,21 @@ export interface CoyoteControllerDeps {
   damagePlayer: (peerId: PeerId, amount: number) => boolean
 }
 
+function coyoteUnder(c: Coyote, clickX: number, clickY: number): boolean {
+  const b = getCoyoteBodyAABB(c)
+  return clickX >= b.x - COYOTE_HIT_MARGIN && clickX <= b.x + b.w + COYOTE_HIT_MARGIN
+    && clickY >= b.y - COYOTE_HIT_MARGIN && clickY <= b.y + b.h + COYOTE_HIT_MARGIN
+}
+
+export function coyoteHitAt(clickX: number, clickY: number): boolean {
+  for (const c of state.coyotes.values()) if (!c.dying && coyoteUnder(c, clickX, clickY)) return true
+  return false
+}
+
 export function meleeCoyoteAt(clickX: number, clickY: number, damage: number, fromX: number, fromY: number): boolean {
   for (const c of state.coyotes.values()) {
-    if (c.dying) continue
-    const b = getCoyoteBodyAABB(c)
-    if (clickX < b.x - COYOTE_HIT_MARGIN || clickX > b.x + b.w + COYOTE_HIT_MARGIN) continue
-    if (clickY < b.y - COYOTE_HIT_MARGIN || clickY > b.y + b.h + COYOTE_HIT_MARGIN) continue
-    if (damageEnemy({ enemy: c, kind: 'coyote', body: b }, damage, fromX, fromY, false, true)) return true
+    if (c.dying || !coyoteUnder(c, clickX, clickY)) continue
+    if (damageEnemy({ enemy: c, kind: 'coyote', body: getCoyoteBodyAABB(c) }, damage, fromX, fromY, false, true)) return true
   }
   return false
 }

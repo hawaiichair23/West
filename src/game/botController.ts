@@ -20,12 +20,19 @@ export function stepBots(dt: number, collidesAt: (x: number, y: number) => boole
       p.vy = 0
       continue
     }
-    const mover = { x: p.playerX, y: p.playerY, vx: p.vx, vy: p.vy, steerSide: p.botSteerSide }
-    steerToward(mover, tx, ty, p.moveSpeed(), step, STEER_PROBE, collidesAt)
+    const mover = {
+      x: p.playerX, y: p.playerY, vx: p.vx, vy: p.vy, steerSide: p.botSteerSide,
+      slideDirX: p.botSlideDirX, slideDirY: p.botSlideDirY, slideUntil: p.botSlideUntil, lift: p.lift,
+    }
+    steerToward(mover, tx, ty, p.moveSpeed(), step, STEER_PROBE, collidesAt, true)
     p.playerX = mover.x
     p.playerY = mover.y
     p.vx = mover.vx
     p.vy = mover.vy
     p.botSteerSide = mover.steerSide
+    p.botSlideDirX = mover.slideDirX
+    p.botSlideDirY = mover.slideDirY
+    p.botSlideUntil = mover.slideUntil
+    p.lift = mover.lift
   }
 }
